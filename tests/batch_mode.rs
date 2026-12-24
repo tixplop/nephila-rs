@@ -2735,3 +2735,40 @@ fn req278_ac4_chaque_entree_du_mode_lot_porte_le_nom_servi_de_son_resultat() {
         assert_eq!(rows, vec![want("a"), want("b")], "{provider}");
     }
 }
+
+#[test]
+fn req299_ac4_ac7_creation_de_lot_sans_identifiants() {
+    for provider in PROVIDERS {
+        for status in [404u16, 400] {
+            let server = BatchServer::start();
+            server.simulate(provider, 0, good);
+            let url = server.base_url.replace("http://", "http://bob:SECRET_A@");
+            let env = Env::http(provider, &url, "", &["a"]);
+            let path = if provider == "anthropic" {
+                "/v1/messages/batches"
+            } else {
+                "/v1/files"
+            };
+            server.route("POST", path, vec![Reply::status(status, "{}")]);
+            let o = env.run(&["build", "--batch", "--verbose"]);
+            let ctx = format!("{provider} {status} : {}", err(&o));
+            assert_eq!(code(&o), 1, "{ctx}");
+            for text in [out(&o), err(&o)] {
+                assert!(!text.contains("SECRET_A") && !text.contains("bob"), "{ctx}");
+                assert!(!text.contains("***"), "{ctx}");
+            }
+            let shown = format!("{}{path}", server.base_url);
+            if status == 404 {
+                let want =
+                    format!("lot du fournisseur: création sans mode lot (HTTP 404) sur {shown}");
+                assert!(
+                    err(&o).lines().any(|l| untrace(l) == Some(want.as_str())),
+                    "{ctx}"
+                );
+            } else {
+                let want = format!("erreur: requête refusée par {provider} (HTTP 400) sur {shown} ; vérifiez model, thinking, effort et max_output_tokens");
+                assert_eq!(last_line(&o), want, "{ctx}");
+            }
+        }
+    }
+}

@@ -457,7 +457,7 @@ pub fn send_create(
     retry: &Retry,
     stop: &AtomicBool,
 ) -> std::result::Result<String, CreateError> {
-    let url = req.url().to_string();
+    let url = displayed(req.url());
     let mut k = 0;
     loop {
         let result = req
@@ -469,7 +469,7 @@ pub fn send_create(
         };
         let (code, retry_after_ms, retry_after) = match result {
             Ok(resp) if (300..400).contains(&resp.status()) => {
-                let location = resp.header("location").map(provider_text);
+                let location = location_of(&resp);
                 return Err(CreateError::Other(redirected(
                     provider,
                     resp.status(),
@@ -794,7 +794,7 @@ fn attempt(
     body: Option<&serde_json::Value>,
     unlimited: bool,
 ) -> Attempt {
-    let url = req.url().to_string();
+    let url = displayed(req.url());
     let started = Instant::now();
     let result = match body {
         Some(b) => req
@@ -805,7 +805,7 @@ fn attempt(
     match result {
         Ok(resp) if (300..400).contains(&resp.status()) => {
             // Corps non lu : la connexion n'est pas réutilisée, rien n'est suivi (E-20).
-            let location = resp.header("location").map(provider_text);
+            let location = location_of(&resp);
             Attempt::Done(Err(redirected(
                 provider,
                 resp.status(),
@@ -873,13 +873,16 @@ fn attempt(
             }
         }
         Err(e) if is_timeout(&e) => Attempt::Done(Err(Error::Timeout(format!(
-            "délai dépassé avec {provider} sur {url} ({e}) ; augmentez timeout_secs"
+            "délai dépassé avec {provider} sur {url} ({}) ; augmentez timeout_secs",
+            transport_text(&e)
         )))),
         Err(e) => match certificate_error(&e) {
             Some(cause) => Attempt::Done(Err(certificate_refused(provider, &url, &cause))),
             None => {
-                let error =
-                    Error::Network(format!("erreur réseau avec {provider} sur {url} : {e}"));
+                let error = Error::Network(format!(
+                    "erreur réseau avec {provider} sur {url} : {}",
+                    transport_text(&e)
+                ));
                 if is_transient(&e) {
                     Attempt::Retry {
                         error,
@@ -953,6 +956,63 @@ pub fn provider_text(raw: &str) -> String {
     let mut out = cut.trim_end().to_string();
     out.push('…');
     out
+}
+
+/// Adresse à écrire dans un message (REQ-299, DEC-231) : sans utilisateur, mot de passe, requête
+/// ni fragment ; le texte d'origine s'il n'y a rien à retirer. Une adresse que ureq refuse est
+/// coupée au plus large : tout ce qui précède le dernier `@` (schéma gardé), puis `?` ou `#`.
+fn displayed(address: &str) -> String {
+    if let Ok(parsed) = ureq::get(address).request_url() {
+        let full = parsed.as_url();
+        if full.username().is_empty()
+            && full.password().is_none()
+            && full.query().is_none()
+            && full.fragment().is_none()
+        {
+            return address.to_string();
+        }
+        let mut shown = full.clone();
+        // Sans effet possible à signaler : une adresse analysée par ureq a un hôte.
+        let _ = shown.set_username("");
+        let _ = shown.set_password(None);
+        shown.set_query(None);
+        shown.set_fragment(None);
+        return shown.to_string();
+    }
+    let relative = address.starts_with('/') && !address.starts_with("//");
+    let (scheme, rest) = match address.rsplit_once('@') {
+        Some((head, rest)) if !relative => {
+            // « :// » n'ouvre un schéma que derrière des caractères de schéma.
+            let scheme = head.find("://").filter(|&i| {
+                head[..i]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            });
+            (scheme.map_or("", |i| &head[..i + 3]), rest)
+        }
+        _ => ("", address),
+    };
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    format!("{scheme}{}", &rest[..end])
+}
+
+/// Texte d'erreur d'ureq, l'adresse qu'il place en tête remplacée par sa forme affichée.
+fn transport_text(e: &ureq::Error) -> String {
+    let text = e.to_string();
+    if let ureq::Error::Transport(t) = e {
+        if let Some(url) = t.url() {
+            if let Some(rest) = text.strip_prefix(url.as_str()) {
+                return displayed(url.as_str()) + rest;
+            }
+        }
+    }
+    text
+}
+
+/// En-tête `Location` d'une redirection, nettoyé puis ramené à `truncate.provider`.
+fn location_of(resp: &ureq::Response) -> Option<String> {
+    resp.header("location")
+        .map(|l| provider_text(&displayed(l)))
 }
 
 /// `error.message` du corps JSON d'une réponse d'erreur, normalisé ; `None` si le corps n'est pas
@@ -1097,6 +1157,39 @@ pub fn parse_body(provider: &str, body: &str) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn req299_ac1_adresse_nettoyee() {
+        for (given, want) in [
+            ("https://bob:SECRET@h/v1/messages", "https://h/v1/messages"),
+            ("https://SECRET@h:8443/x", "https://h:8443/x"),
+            ("https://h/p?token=SECRET#SECRET", "https://h/p"),
+            ("http://b@b:SECRET@h/p", "http://h/p"),
+            ("http:bob:SECRET@h/p", "http://h/p"),
+            ("https://h/@equipe/v1", "https://h/@equipe/v1"),
+            // Adresses que ureq refuse.
+            ("https://bob:SEC/RET@h/v1", "https://h/v1"),
+            ("https://bob:SEC?RET@h/v1", "https://h/v1"),
+            ("bob:SECRET@h/v1", "h/v1"),
+            ("/v1/x?mail=a@SECRET", "/v1/x"),
+            // « :// » dans un mot de passe n'est pas un schéma.
+            ("bob:SE://CRET@h/v1", "h/v1"),
+        ] {
+            assert_eq!(displayed(given), want, "{given}");
+        }
+    }
+
+    #[test]
+    fn req299_ac2_adresse_inchangee() {
+        for given in [
+            "http://127.0.0.1:1/v1/messages",
+            "HTTP://Hote/v1",
+            "localhost:11434/v1",
+            "",
+        ] {
+            assert_eq!(displayed(given), given);
+        }
+    }
 
     #[test]
     fn req250_ac4_stream_cap_is_3600_seconds() {

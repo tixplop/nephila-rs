@@ -430,3 +430,22 @@ fn req036_ac8_verbose_config_line() {
         line(&o)
     );
 }
+
+#[test]
+fn req299_ac4_certificat_refuse_sans_identifiants() {
+    let env = Env::new();
+    let s = server("server-ip.pem", script("openai"));
+    let url = s.base_url.replace("https://", "https://bob:SECRET_A@");
+    env.config("openai", &url, "");
+    let o = env.run(&["build"]);
+    assert_build_cert_refused(&env, &o);
+    let e = text(&o.stderr);
+    let want = format!(
+        "certificat du serveur refusé par openai sur {}/v1/chat/completions : ",
+        s.base_url
+    );
+    assert!(e.contains(&want), "{e}");
+    for out in [text(&o.stdout), e] {
+        assert!(!out.contains("SECRET_A") && !out.contains("bob"), "{out}");
+    }
+}

@@ -68,6 +68,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - tests/fixtures/ — dépôts d'exemple
 
 ## Fonctionnalités
+- Adresse du fournisseur affichée sans identifiants, redirection jamais suivie : REQ-299, REQ-092 → src/llm/http.rs, tests/llm_http.rs, tests/stop_causes.rs
 - Caractères de contrôle échappés (sorties texte, avertissements, erreurs, traces) : REQ-099 → src/escape.rs, src/error.rs, src/trace.rs, tests/control_chars.rs
 - Enrichissement en lots parallèles, lots bornés en caractères : REQ-027, REQ-287 → src/index/enrich.rs, src/llm/enrich.rs, src/config.rs, tests/batch.rs
 - Mode lot du fournisseur : REQ-211 → src/index/batch.rs, src/llm/batch.rs

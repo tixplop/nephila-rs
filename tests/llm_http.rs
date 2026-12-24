@@ -885,6 +885,7 @@ impl ServedEnv {
             .args(args)
             .env("NEPHILA_CONFIG", &self.config)
             .env("NEPHILA_T378_KEY", "sk-test")
+            .env("NEPHILA_RETRY_BASE_MS", "1")
             .output()
             .unwrap()
     }
@@ -1022,4 +1023,169 @@ fn req278_ac3_lot_big_file_and_distinct_names_are_recorded() {
         assert!(env.run(&["build"]).status.success(), "{provider}");
         assert_eq!(env.entries()[0].2, None, "{provider}");
     }
+}
+
+// ---- REQ-299 : adresse affichée sans identifiants ni requête ----
+
+/// `base_url` à secrets vers le port `port` (AC-299-3).
+fn secret_url(port: &str) -> String {
+    format!("http://bob:SECRET_A@127.0.0.1:{port}/?token=SECRET_B")
+}
+
+fn port_of(s: &FakeServer) -> String {
+    s.base_url.rsplit(':').next().unwrap().to_string()
+}
+
+fn closed_port() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().port().to_string()
+}
+
+/// stderr de `o`, après contrôle qu'aucun secret ne sort.
+fn no_secret(o: &std::process::Output, ctx: &str) -> String {
+    let out = String::from_utf8_lossy(&o.stdout);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    for secret in ["SECRET_A", "SECRET_B", "bob"] {
+        assert!(!out.contains(secret), "{ctx} {secret} : {out}");
+        assert!(!err.contains(secret), "{ctx} {secret} : {err}");
+    }
+    err
+}
+
+#[test]
+fn req299_ac3_refus_et_erreurs_du_serveur_sans_secret() {
+    for provider in ["openai", "anthropic"] {
+        for status in [400u16, 500, 529] {
+            let s = FakeServer::start(vec![(status, "{}".into()); 5]);
+            let port = port_of(&s);
+            let env = ServedEnv::new(provider, &secret_url(&port), "", &[doc("a")]);
+            let ctx = format!("{provider} {status}");
+            let err = no_secret(&env.run(&["build", "--verbose"]), &ctx);
+            let url = format!("http://127.0.0.1:{port}/");
+            let want = if status == 400 {
+                format!("requête refusée par {provider} (HTTP 400) sur {url} ; vérifiez model, thinking, effort et max_output_tokens")
+            } else {
+                format!("erreur de {provider} (HTTP {status}) sur {url}")
+            };
+            assert!(err.lines().any(|l| l.ends_with(&want)), "{ctx} : {err}");
+        }
+    }
+}
+
+fn late_reply_without_secret(provider: &str) {
+    let s = FakeServer::start_with_delays(vec![(200, "{}".into(), 1500)]);
+    let port = port_of(&s);
+    let env = ServedEnv::new(
+        provider,
+        &secret_url(&port),
+        "timeout_secs = 1\n",
+        &[doc("a")],
+    );
+    let err = no_secret(&env.run(&["build", "--verbose"]), provider);
+    let url = format!("http://127.0.0.1:{port}/");
+    let want = format!("délai dépassé avec {provider} sur {url} ({url}: ");
+    assert!(err.contains(&want), "{err}");
+    assert!(err.contains(") ; augmentez timeout_secs"), "{err}");
+}
+
+#[test]
+fn req299_ac3_delai_depasse_openai_sans_secret() {
+    late_reply_without_secret("openai");
+}
+
+#[test]
+fn req299_ac3_delai_depasse_anthropic_sans_secret() {
+    late_reply_without_secret("anthropic");
+}
+
+#[test]
+fn req299_ac3_connexion_refusee_sans_secret() {
+    for provider in ["openai", "anthropic"] {
+        let port = closed_port();
+        let env = ServedEnv::new(provider, &secret_url(&port), "", &[doc("a")]);
+        let err = no_secret(&env.run(&["build", "--verbose"]), provider);
+        let url = format!("http://127.0.0.1:{port}/");
+        // Deux fois l'adresse, la seconde écrite par ureq.
+        let want = format!("erreur réseau avec {provider} sur {url} : {url}: Connection Failed: ");
+        assert!(err.contains(&want), "{err}");
+    }
+}
+
+/// `query ask` sur un port fermé avec `base_url` ; rend stderr, contrôlé.
+fn ask_refused(provider: &str, base_url: &str) -> String {
+    let code = "package p;\npublic class Alpha {}\n".to_string();
+    let env = ServedEnv::new(provider, base_url, "", &[("Alpha.java", code)]);
+    assert!(env.run(&["build", "--no-llm"]).status.success());
+    let o = env.run(&["query", "ask", "Alpha"]);
+    assert_eq!(o.status.code(), Some(1), "{provider}");
+    no_secret(&o, provider)
+}
+
+#[test]
+fn req299_ac4_query_ask_connexion_refusee_sans_secret() {
+    for provider in ["openai", "anthropic"] {
+        let port = closed_port();
+        let err = ask_refused(provider, &secret_url(&port));
+        let url = format!("http://127.0.0.1:{port}/");
+        let want =
+            format!("erreur: erreur réseau avec {provider} sur {url} : {url}: Connection Failed: ");
+        assert!(err.lines().any(|l| l.starts_with(&want)), "{err}");
+    }
+}
+
+#[test]
+fn req299_ac5_ac6_la_requete_envoyee_ne_change_pas() {
+    for provider in ["openai", "anthropic"] {
+        let s = FakeServer::start(vec![(200, served_body(provider, "m", NO_SUMMARY))]);
+        let env = ServedEnv::new(provider, &secret_url(&port_of(&s)), "", &[doc("a")]);
+        let o = env.run(&["build"]);
+        assert!(o.status.success(), "{provider}: {o:?}");
+        let r = &s.requests()[0];
+        let tail = if provider == "openai" {
+            "/v1/chat/completions"
+        } else {
+            "/v1/messages"
+        };
+        assert_eq!(r.path, format!("/?token=SECRET_B{tail}"), "{provider}");
+        // openai : la clé ; anthropic : `bob:SECRET_A` en Basic, posé par ureq.
+        let want = if provider == "openai" {
+            "Bearer sk-test"
+        } else {
+            "Basic Ym9iOlNFQ1JFVF9B"
+        };
+        assert_eq!(r.headers["authorization"], want, "{provider}");
+    }
+}
+
+/// Aucune marque à la place de la partie retirée, aucune ligne qui la signale.
+fn assert_no_mark(err: &str) {
+    for mark in ["***", "…", "identifiants", "masqué", "retiré"] {
+        assert!(!err.contains(mark), "{mark} : {err}");
+    }
+}
+
+#[test]
+fn req299_ac7_ligne_exacte_d_un_refus() {
+    let s = FakeServer::start(vec![(400, "{}".into())]);
+    let port = port_of(&s);
+    let url = format!("http://bob:SECRET_A@127.0.0.1:{port}");
+    let env = ServedEnv::new("openai", &url, "", &[doc("a")]);
+    let err = no_secret(&env.run(&["build"]), "400");
+    let lines: Vec<_> = err.lines().filter(|l| l.starts_with("erreur:")).collect();
+    assert_eq!(
+        lines,
+        [format!("erreur: requête refusée par openai (HTTP 400) sur http://127.0.0.1:{port}/v1/chat/completions ; vérifiez model, thinking, effort et max_output_tokens")],
+        "{err}"
+    );
+    assert_no_mark(&err);
+}
+
+#[test]
+fn req299_ac7_debut_de_ligne_d_une_connexion_refusee() {
+    let port = closed_port();
+    let err = ask_refused("openai", &format!("http://bob:SECRET_A@127.0.0.1:{port}"));
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let want = format!("erreur: erreur réseau avec openai sur {url} : {url}: ");
+    assert!(err.lines().any(|l| l.starts_with(&want)), "{err}");
+    assert_no_mark(&err);
 }

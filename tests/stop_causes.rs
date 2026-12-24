@@ -924,3 +924,28 @@ fn req095_ac5_no_interrupted_line_and_warning_only_for_the_waiting_document() {
         );
     }
 }
+
+#[test]
+fn req092_ac5_location_nettoyee() {
+    for (location, dest) in [
+        (
+            "http://bob:SECRET_A@127.0.0.1:9/v1/x?token=SECRET_B#SECRET_C",
+            "vers http://127.0.0.1:9/v1/x",
+        ),
+        ("/v1/x?token=SECRET_B", "vers /v1/x"),
+    ] {
+        let a = FakeServer::start_replies(vec![Reply::with_header(302, "", "Location", location)]);
+        let env = Env::new("openai", &a, 1, 1);
+        let o = env.run(&["build", "--verbose"]);
+        assert_eq!(
+            error_lines(&o),
+            [format!(
+                "erreur: openai redirige (HTTP 302) {dest} ; corrigez base_url"
+            )],
+            "{location}"
+        );
+        for out in [text(&o.stdout), text(&o.stderr)] {
+            assert!(!out.contains("SECRET_"), "{location} : {out}");
+        }
+    }
+}
