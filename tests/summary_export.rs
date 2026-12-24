@@ -114,6 +114,16 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// Noms présents dans `dir`, triés.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .unwrap()
@@ -377,6 +387,55 @@ fn req018_ac2_unwritable_output_is_an_error() {
         "{}",
         text(&out.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn req018_ac8_default_output_replaces_a_symlink_without_following_it() {
+    let env = Env::built();
+    for format in ["json", "html"] {
+        let name = format!("repo.{format}");
+        let expected = env.read(&["export", "--format", format, "--output", "-"]);
+        assert!(expected.status.success(), "{}", text(&expected.stderr));
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("cible");
+        fs::write(&target, b"contenu\x00 intact\n").unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let link = cwd.path().join(&name);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let out = env.read_in(cwd.path(), &["export", "--format", format]);
+
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), format!("{name}\n"));
+        assert_eq!(fs::read(&target).unwrap(), b"contenu\x00 intact\n");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_file());
+        assert_eq!(fs::read(&link).unwrap(), expected.stdout);
+        assert_eq!(entries(cwd.path()), [name]);
+    }
+}
+
+#[test]
+fn req018_ac9_default_output_on_a_directory_leaves_no_temp_file() {
+    let env = Env::built();
+    let cwd = tempfile::tempdir().unwrap();
+    let dir = cwd.path().join("repo.json");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("garde"), "intact").unwrap();
+
+    let out = env.read_in(cwd.path(), &["export"]);
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let err = text(&out.stderr);
+    assert!(
+        err.starts_with("erreur: écriture de repo.json impossible : "),
+        "{err}"
+    );
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert_eq!(entries(&dir), ["garde"]);
+    assert_eq!(fs::read_to_string(dir.join("garde")).unwrap(), "intact");
+    assert_eq!(entries(cwd.path()), ["repo.json"]);
 }
 
 #[test]

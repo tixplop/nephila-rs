@@ -103,7 +103,8 @@ fn read_rows(conn: &Connection) -> Result<Vec<Vec<Value>>> {
     Ok(rows)
 }
 
-fn temp_path(target: &Path) -> PathBuf {
+/// Chemin du fichier temporaire, voisin de `target`, à renommer en `target` une fois écrit.
+pub(crate) fn temp_path(target: &Path) -> PathBuf {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

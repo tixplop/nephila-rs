@@ -10,7 +10,7 @@ use crate::cli::ExportFormat;
 use crate::error::{Error, Result};
 use crate::out::Out;
 use crate::resolve;
-use crate::store::Store;
+use crate::store::{temp_path, Store};
 
 /// Version du format d'export.
 pub const EXPORT_VERSION: u32 = 1;
@@ -284,17 +284,32 @@ pub(crate) fn run_wrapped(
             let failed = |e: std::io::Error| {
                 Error::Message(format!("écriture de {} impossible : {e}", path.display()))
             };
-            // Le fichier est ouvert (donc vidé) avant la lecture du graphe ; commencé puis en
-            // échec, il est supprimé : pas d'export tronqué sous son nom (DEC-092).
-            let file = std::fs::File::create(&path).map_err(failed)?;
-            match write_document(&store, page.as_deref(), wrap(Box::new(file))) {
+            // Sans `--output`, le document est écrit à côté puis renommé : un lien symbolique
+            // placé par le dépôt sous le nom par défaut est remplacé sans être suivi (DEC-228).
+            // Avec `--output`, le chemin choisi est ouvert (donc vidé) directement. En échec, le
+            // fichier ouvert ici est supprimé : pas d'export tronqué.
+            let (written, file) = match output {
+                None => {
+                    let tmp = temp_path(&path);
+                    let file = std::fs::File::create_new(&tmp).map_err(failed)?;
+                    (tmp, file)
+                }
+                Some(_) => (path.clone(), std::fs::File::create(&path).map_err(failed)?),
+            };
+            let result = write_document(&store, page.as_deref(), wrap(Box::new(file)))
+                .map_err(|e| match e {
+                    ExportError::Write(e) => failed(e),
+                    ExportError::Read(e) => e,
+                })
+                .and_then(|()| match output {
+                    None => std::fs::rename(&written, &path).map_err(failed),
+                    Some(_) => Ok(()),
+                });
+            match result {
                 Ok(()) => writeln!(out, "{}", path.display()),
                 Err(e) => {
-                    let _ = std::fs::remove_file(&path);
-                    Err(match e {
-                        ExportError::Write(e) => failed(e),
-                        ExportError::Read(e) => e,
-                    })
+                    let _ = std::fs::remove_file(&written);
+                    Err(e)
                 }
             }
         }

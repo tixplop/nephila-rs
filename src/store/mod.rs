@@ -17,6 +17,7 @@ pub(crate) mod prepare;
 use crate::model::{
     Edge, EdgeKind, FileRecord, FileState, Node, NodeKind, Ref, RefOrigin, SubKind,
 };
+pub(crate) use cache::temp_path;
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use prepare::preparations_on_thread;
