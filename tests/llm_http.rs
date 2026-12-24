@@ -879,15 +879,18 @@ impl ServedEnv {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
-        std::process::Command::new(assert_cmd::cargo::cargo_bin("nephila"))
-            .arg("-C")
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut c = std::process::Command::new(assert_cmd::cargo::cargo_bin("nephila"));
+        c.arg("-C")
             .arg(&self.repo)
             .args(args)
             .env("NEPHILA_CONFIG", &self.config)
             .env("NEPHILA_T378_KEY", "sk-test")
-            .env("NEPHILA_RETRY_BASE_MS", "1")
-            .output()
-            .unwrap()
+            .env("NEPHILA_RETRY_BASE_MS", "1");
+        c
     }
 
     /// `(chemin, model, served_model)` de chaque entrée, par chemin.
@@ -1041,6 +1044,21 @@ fn closed_port() -> String {
     l.local_addr().unwrap().port().to_string()
 }
 
+/// Ce qui suit `start` sur la ligne de `err` qui le contient ; l'adresse du port `port` doit y
+/// figurer une seule fois.
+fn after_single_address<'a>(err: &'a str, start: &str, port: &str) -> &'a str {
+    let line = err
+        .lines()
+        .find(|l| l.contains(start))
+        .unwrap_or_else(|| panic!("{start} : {err}"));
+    assert_eq!(
+        line.matches(&format!("127.0.0.1:{port}")).count(),
+        1,
+        "{line}"
+    );
+    line.split_once(start).unwrap().1
+}
+
 /// stderr de `o`, après contrôle qu'aucun secret ne sort.
 fn no_secret(o: &std::process::Output, ctx: &str) -> String {
     let out = String::from_utf8_lossy(&o.stdout);
@@ -1083,9 +1101,9 @@ fn late_reply_without_secret(provider: &str) {
     );
     let err = no_secret(&env.run(&["build", "--verbose"]), provider);
     let url = format!("http://127.0.0.1:{port}/");
-    let want = format!("délai dépassé avec {provider} sur {url} ({url}: ");
-    assert!(err.contains(&want), "{err}");
-    assert!(err.contains(") ; augmentez timeout_secs"), "{err}");
+    let start = format!("délai dépassé avec {provider} sur {url} (");
+    let rest = after_single_address(&err, &start, &port);
+    assert!(rest.ends_with(") ; augmentez timeout_secs"), "{err}");
 }
 
 #[test]
@@ -1105,9 +1123,9 @@ fn req299_ac3_connexion_refusee_sans_secret() {
         let env = ServedEnv::new(provider, &secret_url(&port), "", &[doc("a")]);
         let err = no_secret(&env.run(&["build", "--verbose"]), provider);
         let url = format!("http://127.0.0.1:{port}/");
-        // Deux fois l'adresse, la seconde écrite par ureq.
-        let want = format!("erreur réseau avec {provider} sur {url} : {url}: Connection Failed: ");
-        assert!(err.contains(&want), "{err}");
+        let start = format!("erreur réseau avec {provider} sur {url} : ");
+        let cause = after_single_address(&err, &start, &port);
+        assert!(cause.starts_with("io: "), "{err}");
     }
 }
 
@@ -1127,9 +1145,10 @@ fn req299_ac4_query_ask_connexion_refusee_sans_secret() {
         let port = closed_port();
         let err = ask_refused(provider, &secret_url(&port));
         let url = format!("http://127.0.0.1:{port}/");
-        let want =
-            format!("erreur: erreur réseau avec {provider} sur {url} : {url}: Connection Failed: ");
-        assert!(err.lines().any(|l| l.starts_with(&want)), "{err}");
+        let start = format!("erreur: erreur réseau avec {provider} sur {url} : ");
+        assert!(err.lines().any(|l| l.starts_with(&start)), "{err}");
+        let cause = after_single_address(&err, &start, &port);
+        assert!(cause.starts_with("io: "), "{err}");
     }
 }
 
@@ -1155,6 +1174,16 @@ fn req299_ac5_ac6_la_requete_envoyee_ne_change_pas() {
         };
         assert_eq!(r.headers["authorization"], want, "{provider}");
     }
+}
+
+#[test]
+fn req299_ac5_un_chemin_accentue_part_encode() {
+    let s = FakeServer::start(vec![(200, served_body("openai", "m", NO_SUMMARY))]);
+    let url = format!("{}/é", s.base_url);
+    let env = ServedEnv::new("openai", &url, "", &[doc("a")]);
+    let o = env.run(&["build"]);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(s.requests()[0].path, "/%C3%A9/v1/chat/completions");
 }
 
 /// Aucune marque à la place de la partie retirée, aucune ligne qui la signale.
@@ -1185,7 +1214,46 @@ fn req299_ac7_debut_de_ligne_d_une_connexion_refusee() {
     let port = closed_port();
     let err = ask_refused("openai", &format!("http://bob:SECRET_A@127.0.0.1:{port}"));
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-    let want = format!("erreur: erreur réseau avec openai sur {url} : {url}: ");
-    assert!(err.lines().any(|l| l.starts_with(&want)), "{err}");
+    let start = format!("erreur: erreur réseau avec openai sur {url} : ");
+    assert!(err.lines().any(|l| l.starts_with(&start)), "{err}");
+    assert!(
+        !after_single_address(&err, &start, &port).is_empty(),
+        "{err}"
+    );
     assert_no_mark(&err);
+}
+
+// ---- REQ-301 : les variables de proxy restent ignorées ----
+
+#[test]
+fn req301_ac3_les_variables_de_proxy_sont_ignorees() {
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let reply = r#"{"found":true,"answer":"Réponse directe.","nodes":["type:p.Alpha"]}"#;
+    let s = FakeServer::start(vec![(200, openai_reply(reply))]);
+    let code = "package p;\npublic class Alpha {}\n".to_string();
+    let env = ServedEnv::new(
+        "openai",
+        &s.base_url,
+        "timeout_secs = 2\n",
+        &[("Alpha.java", code)],
+    );
+    assert!(env.run(&["build", "--no-llm"]).status.success());
+    let o = env
+        .command(&["query", "ask", "Alpha"])
+        .env("HTTP_PROXY", &proxy_url)
+        .env("http_proxy", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("Réponse directe."),
+        "{o:?}"
+    );
+    assert_eq!(s.requests().len(), 1);
+    assert!(proxy.accept().is_err(), "le proxy a reçu une connexion");
 }

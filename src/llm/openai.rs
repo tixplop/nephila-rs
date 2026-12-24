@@ -118,10 +118,9 @@ impl OpenAiLlm {
         self
     }
 
-    fn request(&self, method: &str, path: &str) -> ureq::Request {
-        let req = self
-            .agent
-            .request(method, &http::url(&self.base_url, DEFAULT_BASE_URL, path));
+    fn request(&self, method: &'static str, path: &str) -> http::Request {
+        let url = http::url(&self.base_url, DEFAULT_BASE_URL, path);
+        let req = http::Request::new(&self.agent, method, url);
         match &self.key {
             Some(k) => req.set("Authorization", &format!("Bearer {k}")),
             None => req,

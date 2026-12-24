@@ -230,9 +230,9 @@ impl AnthropicLlm {
         self
     }
 
-    fn request(&self, method: &str, path: &str) -> ureq::Request {
-        self.agent
-            .request(method, &http::url(&self.base_url, DEFAULT_BASE_URL, path))
+    fn request(&self, method: &'static str, path: &str) -> http::Request {
+        let url = http::url(&self.base_url, DEFAULT_BASE_URL, path);
+        http::Request::new(&self.agent, method, url)
             .set("x-api-key", &self.key)
             .set("anthropic-version", API_VERSION)
     }

@@ -21,10 +21,10 @@ toml = "1.1.8"
 blake3 = "1"
 ignore = "0.4"
 libc = "0.2"
-ureq = "2"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-webpki-roots = "0.26"
+webpki-root-certs = "1"
 tree-sitter = "0.27"
 tree-sitter-java = "0.23"
 tree-sitter-kotlin-ng = "1.1"

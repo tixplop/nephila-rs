@@ -55,7 +55,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - src/view/ — `index.html`, `style.css`, `app.js`, `model.js` (embarqués)
 
 ## Chaîne d'outils et CI
-- Cargo.toml, Cargo.lock — dépendances (rusqlite, tree-sitter, ureq, rustls…), `rust-version`
+- Cargo.toml, Cargo.lock — dépendances (rusqlite, tree-sitter, ureq 3 (REQ-301), rustls, webpki-root-certs…), `rust-version`
 - rust-toolchain.toml — chaîne Rust épinglée
 - .github/workflows/ci.yml, release.yml, .github/dependabot.yml — CI (jobs dont `deny`), publication, mises à jour
 - .config/nextest.toml — réglages nextest, rapport JUnit (`.test-data/junit/nextest.xml`)
@@ -70,6 +70,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 
 ## Fonctionnalités
 - Adresse du fournisseur affichée sans identifiants, redirection jamais suivie : REQ-299, REQ-092 → src/llm/http.rs, tests/llm_http.rs, tests/stop_causes.rs
+- Client HTTP ureq 3, TLS, proxy ignoré : REQ-301 → Cargo.toml, src/llm/http.rs, tests/llm_http.rs, tests/toolchain.rs
 - Caractères de contrôle échappés (sorties texte, avertissements, erreurs, traces) : REQ-099 → src/escape.rs, src/error.rs, src/trace.rs, tests/control_chars.rs
 - Enrichissement en lots parallèles, lots bornés en caractères : REQ-027, REQ-287 → src/index/enrich.rs, src/llm/enrich.rs, src/config.rs, tests/batch.rs
 - Mode lot du fournisseur : REQ-211 → src/index/batch.rs, src/llm/batch.rs
@@ -77,7 +78,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Stockage SQLite, réglages d'ouverture (schéma du fichier non approuvé, déclencheurs coupés) : REQ-059, REQ-300 → src/store/mod.rs
 - Avertissement « graphe suivi par git » : REQ-300, REQ-017 → src/tracked.rs, src/query/mod.rs, tests/tracked_graph.rs, README.md
 - Index plein texte FTS5, schéma 16 : REQ-284 → src/store/mod.rs, src/query/search.rs, tests/schema_upgrade.rs
-- Dépendance rusqlite, audit des avis : REQ-296, REQ-297 → Cargo.toml, Cargo.lock, tests/toolchain.rs, .github/workflows/ci.yml
+- Dépendance rusqlite, audit des avis : REQ-296 → Cargo.toml, Cargo.lock, tests/toolchain.rs, .github/workflows/ci.yml
 - Chaîne d'outils Rust 1.100 : REQ-076, REQ-123 → Cargo.toml, rust-toolchain.toml, .github/workflows/ci.yml, .github/workflows/release.yml, README.md, tests/toolchain.rs, tests/examples.rs
 - CI, job `deny` : REQ-117 → .github/workflows/ci.yml, tests/workflows.rs
 - CI et publication sur Linux seulement, macOS depuis les sources : REQ-298, REQ-137 → .github/workflows/release.yml, .github/workflows/ci.yml, README.md, tests/workflows.rs, tests/examples.rs

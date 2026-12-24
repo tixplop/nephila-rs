@@ -6,10 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{ring, CryptoProvider, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::pki_types::CertificateDer;
+use ureq::http::Uri;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 use super::batch::CreateError;
 use super::sse;
@@ -25,90 +24,105 @@ pub struct Tls {
     pub insecure: bool,
 }
 
-/// Vérificateur qui accepte tout certificat ; les signatures de la poignée de main
-/// restent vérifiées par le fournisseur cryptographique (la connexion reste chiffrée).
-#[derive(Debug)]
-struct AcceptAnyCert(WebPkiSupportedAlgorithms);
-
-impl ServerCertVerifier for AcceptAnyCert {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.supported_schemes()
-    }
+/// Autorités publiques embarquées (Mozilla) et `ca_certs`, ou contrôle du serveur coupé ; le
+/// chiffrement est fourni par `ring` (DEC-236).
+fn tls_config(tls: &Tls) -> TlsConfig {
+    let roots: Vec<_> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .chain(&tls.ca_certs)
+        .map(|c| Certificate::from_der(c).to_owned())
+        .collect();
+    TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .root_certs(RootCerts::from(roots))
+        .disable_verification(tls.insecure)
+        .build()
 }
 
-/// Configuration rustls : racines Mozilla embarquées + `ca_certs`, ou vérificateur permissif.
-fn client_config(tls: &Tls) -> Arc<rustls::ClientConfig> {
-    let provider: Arc<CryptoProvider> = Arc::new(ring::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("versions de protocole par défaut valides");
-    let config = if tls.insecure {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(AcceptAnyCert(
-                provider.signature_verification_algorithms,
-            )))
-            .with_no_client_auth()
-    } else {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        for cert in &tls.ca_certs {
-            // Invariant : la configuration valide chaque certificat au chargement.
-            roots
-                .add(cert.clone())
-                .expect("autorité tls_ca_cert validée au chargement de la configuration");
-        }
-        builder.with_root_certificates(roots).with_no_client_auth()
-    };
-    Arc::new(config)
-}
-
-/// Agent HTTP ; `timeout_secs` est le délai maximal sans octet reçu (`timeout_read`) ni envoyé
-/// (`timeout_write`) : une réponse qui continue d'arriver n'est pas coupée (REQ-250). Pas de
-/// `.timeout(d)` : en ureq 2 il a priorité sur les délais de lecture et d'écriture et bornerait la
-/// durée totale (DEC-185) ; le plafond d'un flux est vérifié par `sse::read_body`. Il garde au moins
-/// `concurrency` connexions inactives par hôte (et au moins 100 au total), pour que chaque fil
-/// d'une commande réutilise une connexion établie (REQ-053).
+/// Agent HTTP ; `timeout_secs` est le délai maximal sans octet reçu (`timeout_per_read`) ni
+/// envoyé (`timeout_per_write`) : une réponse qui continue d'arriver n'est pas coupée (REQ-250).
+/// Aucun délai sur la durée totale ; le plafond d'un flux est vérifié par `sse::read_body`. Il
+/// garde au moins `concurrency` connexions inactives par hôte (et au moins 100 au total), pour que
+/// chaque fil d'une commande réutilise une connexion établie (REQ-053). Les variables de proxy
+/// sont ignorées (REQ-301) et un statut HTTP d'erreur est rendu comme une réponse.
 pub fn agent(timeout_secs: u64, concurrency: usize, tls: &Tls) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    let io_timeout = Some(Duration::from_secs(timeout_secs));
+    ureq::Agent::config_builder()
         .max_idle_connections_per_host(concurrency.max(1))
         .max_idle_connections(concurrency.max(100))
-        .tls_config(client_config(tls))
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(timeout_secs))
-        .timeout_write(Duration::from_secs(timeout_secs))
+        .tls_config(tls_config(tls))
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(io_timeout)
+        .timeout_per_write(io_timeout)
         // Aucune redirection suivie (REQ-092, DEC-100) : ni requête ni clé vers une autre adresse.
-        .redirects(0)
+        .max_redirects(0)
         .build()
+        .new_agent()
+}
+
+type Response = ureq::http::Response<ureq::Body>;
+
+/// Requête préparée, envoyée à l'identique à chaque essai.
+#[derive(Clone)]
+pub struct Request {
+    agent: ureq::Agent,
+    method: &'static str,
+    url: String,
+    headers: Vec<(&'static str, String)>,
+}
+
+impl Request {
+    pub fn new(agent: &ureq::Agent, method: &'static str, url: String) -> Request {
+        Request {
+            agent: agent.clone(),
+            method,
+            url,
+            headers: Vec::new(),
+        }
+    }
+
+    pub fn set(mut self, name: &'static str, value: &str) -> Request {
+        self.headers.push((name, value.into()));
+        self
+    }
+
+    /// Un envoi ; `body` : type de contenu et texte. Une adresse refusée ne part pas (DEC-237).
+    fn run(&self, body: Option<(&str, &str)>) -> std::result::Result<Response, ureq::Error> {
+        if parsed_address(&self.url).is_none() {
+            return Err(ureq::Error::BadUri("adresse invalide".into()));
+        }
+        let mut request = ureq::http::Request::builder()
+            .method(self.method)
+            .uri(encode_non_ascii(&self.url));
+        for (name, value) in &self.headers {
+            request = request.header(*name, value);
+        }
+        match body {
+            Some((kind, text)) => self
+                .agent
+                .run(request.header("content-type", kind).body(text)?),
+            None => self.agent.run(request.body(())?),
+        }
+    }
+}
+
+/// Octets non ASCII écrits `%XX` : ureq 3 les enverrait bruts. L'hôte, déjà contrôlé, est ASCII.
+fn encode_non_ascii(address: &str) -> String {
+    address
+        .bytes()
+        .map(|b| match b.is_ascii() {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Valeur d'un en-tête de réponse, lue en UTF-8.
+fn header(resp: &Response, name: &str) -> Option<String> {
+    let value = resp.headers().get(name)?;
+    std::str::from_utf8(value.as_bytes()).ok().map(String::from)
 }
 
 /// `base_url` (ou défaut) sans barre finale, suivi de `path`.
@@ -260,14 +274,37 @@ fn is_retryable_status(code: u16) -> bool {
     matches!(code, 429 | 500 | 502 | 503 | 504 | 529)
 }
 
-/// Erreur de transport transitoire : ni statut HTTP, ni délai dépassé, ni refus de certificat,
-/// ni adresse invalide, ni hôte introuvable.
+/// Erreur de transport transitoire : ni délai dépassé, ni refus de certificat, ni adresse
+/// invalide, ni hôte introuvable (`HostNotFound`, ou une `io::Error` d'un autre genre que ceux
+/// listés, comme celle de la résolution de nom).
 fn is_transient(e: &ureq::Error) -> bool {
-    use ureq::ErrorKind::{BadStatus, ConnectionFailed, Io};
-    matches!(e, ureq::Error::Transport(_))
-        && matches!(e.kind(), ConnectionFailed | Io | BadStatus)
-        && !is_timeout(e)
-        && certificate_error(e).is_none()
+    use std::io::ErrorKind::{
+        AddrNotAvailable, BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset,
+        HostUnreachable, InvalidData, NetworkDown, NetworkUnreachable, NotConnected,
+        PermissionDenied, UnexpectedEof,
+    };
+    match e {
+        ureq::Error::Io(io) => {
+            matches!(
+                io.kind(),
+                AddrNotAvailable
+                    | BrokenPipe
+                    | ConnectionAborted
+                    | ConnectionRefused
+                    | ConnectionReset
+                    | HostUnreachable
+                    // Poignée de main TLS en échec pour une autre raison que le certificat.
+                    | InvalidData
+                    | NetworkDown
+                    | NetworkUnreachable
+                    | NotConnected
+                    | PermissionDenied
+                    | UnexpectedEof
+            ) && certificate_error(e).is_none()
+        }
+        ureq::Error::ConnectionFailed | ureq::Error::Protocol(_) => true,
+        _ => false,
+    }
 }
 
 /// Résultat d'un envoi : définitif, ou à retenter avec l'erreur à rendre si les essais s'épuisent.
@@ -293,7 +330,7 @@ enum Attempt {
 #[allow(clippy::too_many_arguments)]
 pub fn send(
     provider: &str,
-    req: ureq::Request,
+    req: Request,
     body: Option<&serde_json::Value>,
     retry: &Retry,
     label: Option<&str>,
@@ -315,13 +352,8 @@ pub fn send(
 }
 
 /// Comme `send` pour un `GET`, mais le corps est lu en entier : les résultats d'un lot du
-/// fournisseur dépassent la limite de 10 Mo d'`into_string` (REQ-214).
-pub fn send_all(
-    provider: &str,
-    req: ureq::Request,
-    retry: &Retry,
-    stop: &AtomicBool,
-) -> Result<String> {
+/// fournisseur dépassent `MAX_BODY_BYTES` (REQ-214).
+pub fn send_all(provider: &str, req: Request, retry: &Retry, stop: &AtomicBool) -> Result<String> {
     send_with(
         provider,
         req,
@@ -338,7 +370,7 @@ pub fn send_all(
 #[allow(clippy::too_many_arguments)]
 fn send_with(
     provider: &str,
-    req: ureq::Request,
+    req: Request,
     body: Option<&serde_json::Value>,
     retry: &Retry,
     label: Option<&str>,
@@ -451,54 +483,38 @@ fn send_with(
 /// (REQ-214) ; une réponse perdue ne se rejoue pas, le lot pourrait être payé deux fois.
 pub fn send_create(
     provider: &str,
-    req: ureq::Request,
+    req: Request,
     body: &str,
     content_type: &str,
     retry: &Retry,
     stop: &AtomicBool,
 ) -> std::result::Result<String, CreateError> {
-    let url = displayed(req.url());
+    let url = displayed(&req.url);
     let mut k = 0;
     loop {
         let result = req
-            .clone()
-            .set("content-type", content_type)
-            .send_string(body);
+            .run(Some((content_type, body)))
+            .map(|resp| (resp.status().as_u16(), resp));
         let failed = |cause: &str| CreateError::Failed {
             cause: cause.into(),
         };
         let (code, retry_after_ms, retry_after) = match result {
-            Ok(resp) if (300..400).contains(&resp.status()) => {
+            Ok((code @ 300..=399, resp)) => {
                 let location = location_of(&resp);
                 return Err(CreateError::Other(redirected(
                     provider,
-                    resp.status(),
+                    code,
                     location.as_deref(),
                 )));
             }
-            Ok(resp) => {
-                return match read_text(resp, true) {
-                    Ok(text) => Ok(text),
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                        ) =>
-                    {
-                        Err(failed("délai dépassé"))
-                    }
-                    Err(_) => Err(failed("réseau")),
-                }
-            }
-            Err(ureq::Error::Status(code @ (401 | 403), _)) => {
+            Ok((code @ (401 | 403), _)) => {
                 return Err(CreateError::Other(invalid_key(provider, code)))
             }
-            Err(ureq::Error::Status(code @ (404 | 405 | 501), _)) => {
+            Ok((code @ (404 | 405 | 501), _)) => {
                 return Err(CreateError::NoBatchMode { code, url })
             }
-            Err(ureq::Error::Status(code @ (400 | 413 | 422), resp)) => {
-                let detail = resp
-                    .into_string()
+            Ok((code @ (400 | 413 | 422), resp)) => {
+                let detail = read_text(resp, false)
                     .ok()
                     .and_then(|body| provider_error_message(&body));
                 return Err(CreateError::Other(rejected(
@@ -508,15 +524,18 @@ pub fn send_create(
                     detail.as_deref(),
                 )));
             }
-            Err(ureq::Error::Status(code, resp)) => {
-                if !matches!(code, 429 | 503 | 529) {
-                    return Err(failed(&format!("HTTP {code}")));
+            Ok((code @ (429 | 503 | 529), resp)) => (
+                code,
+                header(&resp, "retry-after-ms"),
+                header(&resp, "retry-after"),
+            ),
+            Ok((code @ 400.., _)) => return Err(failed(&format!("HTTP {code}"))),
+            Ok((_, resp)) => {
+                return match read_text(resp, true) {
+                    Ok(text) => Ok(text),
+                    Err(e) if is_timeout(&e) => Err(failed("délai dépassé")),
+                    Err(_) => Err(failed("réseau")),
                 }
-                (
-                    code,
-                    resp.header("retry-after-ms").map(String::from),
-                    resp.header("retry-after").map(String::from),
-                )
             }
             Err(e) if is_timeout(&e) => return Err(failed("délai dépassé")),
             Err(e) => {
@@ -742,14 +761,19 @@ fn certificate_refused(provider: &str, url: &str, cause: &rustls::Error) -> Erro
     ))
 }
 
-/// Corps de la réponse en texte : `into_string` s'arrête à 10 Mo, `into_reader` non.
-fn read_text(resp: ureq::Response, unlimited: bool) -> std::io::Result<String> {
-    if !unlimited {
-        return resp.into_string();
+/// Plus grand corps lu en mémoire, hors résultats d'un lot du fournisseur.
+const MAX_BODY_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Corps de la réponse en texte. Au plus `MAX_BODY_BYTES`, octets invalides remplacés ;
+/// `unlimited` : sans limite, en UTF-8 strict (REQ-214).
+fn read_text(resp: Response, unlimited: bool) -> std::result::Result<String, ureq::Error> {
+    let limit = if unlimited { u64::MAX } else { MAX_BODY_BYTES };
+    let body = resp.into_body().into_with_config().limit(limit);
+    if unlimited {
+        Ok(body.read_to_string()?)
+    } else {
+        Ok(String::from_utf8_lossy(&body.read_to_vec()?).into_owned())
     }
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut resp.into_reader(), &mut text)?;
-    Ok(text)
 }
 
 /// Plafond de durée de la lecture d'un flux (REQ-250).
@@ -757,69 +781,97 @@ const STREAM_CAP: Duration = Duration::from_secs(3600);
 
 /// Issue d'une lecture de réponse qui échoue : délai, lecture interrompue (un seul nouvel envoi,
 /// REQ-097) ou erreur réseau définitive.
-fn read_failure(provider: &str, url: &str, e: &std::io::Error) -> Attempt {
-    use std::io::ErrorKind::{
-        BrokenPipe, ConnectionAborted, ConnectionReset, InvalidInput, TimedOut, UnexpectedEof,
-        WouldBlock,
-    };
-    match e.kind() {
-        TimedOut | WouldBlock => Attempt::Done(Err(Error::Timeout(format!(
+fn read_failure(provider: &str, url: &str, e: &ureq::Error) -> Attempt {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    if is_timeout(e) {
+        return Attempt::Done(Err(Error::Timeout(format!(
             "délai dépassé avec {provider} sur {url} ; augmentez timeout_secs"
-        )))),
-        kind => {
-            let error = Error::Network(format!("{provider} : lecture de la réponse : {e}"));
-            // `InvalidInput` : le décodeur `chunked` d'ureq refuse un corps coupé en plein flux.
-            if matches!(
-                kind,
-                UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted | InvalidInput
-            ) {
-                Attempt::Retry {
-                    error,
-                    retry_after_ms: None,
-                    retry_after: None,
-                    cause: INTERRUPTED_CAUSE.into(),
-                    last: true,
-                }
-            } else {
-                Attempt::Done(Err(error))
-            }
+        ))));
+    }
+    let error = Error::Network(format!("{provider} : lecture de la réponse : {e}"));
+    let interrupted = match e {
+        // Corps `chunked` mal formé : coupé en plein flux.
+        ureq::Error::Protocol(_) => true,
+        // `Decompress` : même coupure, vue à travers le décodeur gzip.
+        ureq::Error::Io(io) | ureq::Error::Decompress(_, io) => matches!(
+            io.kind(),
+            UnexpectedEof | BrokenPipe | ConnectionReset | ConnectionAborted
+        ),
+        _ => false,
+    };
+    if interrupted {
+        Attempt::Retry {
+            error,
+            retry_after_ms: None,
+            retry_after: None,
+            cause: INTERRUPTED_CAUSE.into(),
+            last: true,
         }
+    } else {
+        Attempt::Done(Err(error))
     }
 }
 
 /// Un envoi de la requête.
 fn attempt(
     provider: &str,
-    req: ureq::Request,
+    req: Request,
     body: Option<&serde_json::Value>,
     unlimited: bool,
 ) -> Attempt {
-    let url = displayed(req.url());
+    let url = displayed(&req.url);
     let started = Instant::now();
-    let result = match body {
-        Some(b) => req
-            .set("content-type", "application/json")
-            .send_string(&b.to_string()),
-        None => req.call(),
-    };
+    let text = body.map(serde_json::Value::to_string);
+    let result = req
+        .run(text.as_deref().map(|t| ("application/json", t)))
+        .map(|resp| (resp.status().as_u16(), resp));
     match result {
-        Ok(resp) if (300..400).contains(&resp.status()) => {
+        Ok((code @ 300..=399, resp)) => {
             // Corps non lu : la connexion n'est pas réutilisée, rien n'est suivi (E-20).
             let location = location_of(&resp);
-            Attempt::Done(Err(redirected(
-                provider,
-                resp.status(),
-                location.as_deref(),
-            )))
+            Attempt::Done(Err(redirected(provider, code, location.as_deref())))
         }
-        Ok(resp) if !unlimited && resp.content_type().starts_with("text/event-stream") => {
-            let reader = std::io::BufReader::new(resp.into_reader());
+        Ok((code @ (401 | 403), _)) => Attempt::Done(Err(invalid_key(provider, code))),
+        Ok((code @ (400 | 404 | 413 | 422), resp)) => {
+            // Corps lu une fois ; une lecture qui échoue donne un message sans partie `error.message`.
+            let detail = read_text(resp, false)
+                .ok()
+                .and_then(|body| provider_error_message(&body));
+            Attempt::Done(Err(rejected(provider, code, &url, detail.as_deref())))
+        }
+        Ok((code @ 400.., resp)) => {
+            let text = format!("erreur de {provider} (HTTP {code}) sur {url}");
+            let error = if matches!(code, 429 | 529) {
+                Error::Saturated(text)
+            } else {
+                Error::Network(text)
+            };
+            if is_retryable_status(code) {
+                Attempt::Retry {
+                    error,
+                    retry_after_ms: header(&resp, "retry-after-ms"),
+                    retry_after: header(&resp, "retry-after"),
+                    cause: format!("HTTP {code}"),
+                    last: false,
+                }
+            } else {
+                Attempt::Done(Err(error))
+            }
+        }
+        Ok((_, resp))
+            if !unlimited
+                && resp
+                    .body()
+                    .mime_type()
+                    .is_some_and(|m| m.starts_with("text/event-stream")) =>
+        {
+            let reader = std::io::BufReader::new(resp.into_body().into_reader());
             match sse::read_body(reader, provider, STREAM_CAP, started) {
                 Ok(text) => Attempt::Done(Ok(text)),
                 Err(sse::SseError::Cap) => read_failure(
                     provider,
                     &url,
-                    &std::io::Error::from(std::io::ErrorKind::TimedOut),
+                    &ureq::Error::Timeout(ureq::Timeout::RecvBody),
                 ),
                 Err(sse::SseError::Overloaded) => Attempt::Retry {
                     error: Error::Saturated(format!("erreur de {provider} (HTTP 529) sur {url}")),
@@ -835,54 +887,21 @@ fn attempt(
                     cause: "HTTP 500".into(),
                     last: false,
                 },
-                Err(sse::SseError::Io(e)) => read_failure(provider, &url, &e),
+                Err(sse::SseError::Io(e)) => read_failure(provider, &url, &e.into()),
             }
         }
-        Ok(resp) => match read_text(resp, unlimited) {
+        Ok((_, resp)) => match read_text(resp, unlimited) {
             Ok(text) => Attempt::Done(Ok(text)),
             Err(e) => read_failure(provider, &url, &e),
         },
-        Err(ureq::Error::Status(code @ (401 | 403), _)) => {
-            Attempt::Done(Err(invalid_key(provider, code)))
-        }
-        Err(ureq::Error::Status(code @ (400 | 404 | 413 | 422), resp)) => {
-            // Corps lu une fois ; une lecture qui échoue donne un message sans partie `error.message`.
-            let detail = resp
-                .into_string()
-                .ok()
-                .and_then(|body| provider_error_message(&body));
-            Attempt::Done(Err(rejected(provider, code, &url, detail.as_deref())))
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let text = format!("erreur de {provider} (HTTP {code}) sur {url}");
-            let error = if matches!(code, 429 | 529) {
-                Error::Saturated(text)
-            } else {
-                Error::Network(text)
-            };
-            if is_retryable_status(code) {
-                Attempt::Retry {
-                    error,
-                    retry_after_ms: resp.header("retry-after-ms").map(String::from),
-                    retry_after: resp.header("retry-after").map(String::from),
-                    cause: format!("HTTP {code}"),
-                    last: false,
-                }
-            } else {
-                Attempt::Done(Err(error))
-            }
-        }
         Err(e) if is_timeout(&e) => Attempt::Done(Err(Error::Timeout(format!(
-            "délai dépassé avec {provider} sur {url} ({}) ; augmentez timeout_secs",
-            transport_text(&e)
+            "délai dépassé avec {provider} sur {url} ({e}) ; augmentez timeout_secs"
         )))),
         Err(e) => match certificate_error(&e) {
             Some(cause) => Attempt::Done(Err(certificate_refused(provider, &url, &cause))),
             None => {
-                let error = Error::Network(format!(
-                    "erreur réseau avec {provider} sur {url} : {}",
-                    transport_text(&e)
-                ));
+                let error =
+                    Error::Network(format!("erreur réseau avec {provider} sur {url} : {e}"));
                 if is_transient(&e) {
                     Attempt::Retry {
                         error,
@@ -958,26 +977,31 @@ pub fn provider_text(raw: &str) -> String {
     out
 }
 
-/// Adresse à écrire dans un message (REQ-299, DEC-231) : sans utilisateur, mot de passe, requête
-/// ni fragment ; le texte d'origine s'il n'y a rien à retirer. Une adresse que ureq refuse est
-/// coupée au plus large : tout ce qui précède le dernier `@` (schéma gardé), puis `?` ou `#`.
+/// Adresse analysée, seule fonction d'analyse (DEC-237) : `http` ou `https`, un hôte, et un port
+/// lisible s'il y a un `:` après l'hôte.
+fn parsed_address(address: &str) -> Option<Uri> {
+    let uri: Uri = address.parse().ok()?;
+    let authority = uri.authority()?;
+    let host_port = authority.as_str().rsplit('@').next()?;
+    let port_is_readable = host_port == authority.host() || authority.port_u16().is_some();
+    (matches!(uri.scheme_str(), Some("http" | "https"))
+        && !authority.host().is_empty()
+        && port_is_readable)
+        .then_some(uri)
+}
+
+/// Adresse à écrire dans un message (REQ-299, DEC-237) : sans utilisateur, mot de passe, requête
+/// ni fragment ; le texte d'origine s'il n'y a rien à retirer. Une adresse refusée est coupée au
+/// plus large : tout ce qui précède le dernier `@` (schéma gardé), puis `?` ou `#`.
 fn displayed(address: &str) -> String {
-    if let Ok(parsed) = ureq::get(address).request_url() {
-        let full = parsed.as_url();
-        if full.username().is_empty()
-            && full.password().is_none()
-            && full.query().is_none()
-            && full.fragment().is_none()
-        {
+    if let Some(uri) = parsed_address(address) {
+        let authority = uri.authority().map_or("", |a| a.as_str());
+        if !authority.contains('@') && !address.contains(['?', '#']) {
             return address.to_string();
         }
-        let mut shown = full.clone();
-        // Sans effet possible à signaler : une adresse analysée par ureq a un hôte.
-        let _ = shown.set_username("");
-        let _ = shown.set_password(None);
-        shown.set_query(None);
-        shown.set_fragment(None);
-        return shown.to_string();
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let scheme = uri.scheme_str().unwrap_or_default();
+        return format!("{scheme}://{host}{}", uri.path());
     }
     let relative = address.starts_with('/') && !address.starts_with("//");
     let (scheme, rest) = match address.rsplit_once('@') {
@@ -996,23 +1020,9 @@ fn displayed(address: &str) -> String {
     format!("{scheme}{}", &rest[..end])
 }
 
-/// Texte d'erreur d'ureq, l'adresse qu'il place en tête remplacée par sa forme affichée.
-fn transport_text(e: &ureq::Error) -> String {
-    let text = e.to_string();
-    if let ureq::Error::Transport(t) = e {
-        if let Some(url) = t.url() {
-            if let Some(rest) = text.strip_prefix(url.as_str()) {
-                return displayed(url.as_str()) + rest;
-            }
-        }
-    }
-    text
-}
-
 /// En-tête `Location` d'une redirection, nettoyé puis ramené à `truncate.provider`.
-fn location_of(resp: &ureq::Response) -> Option<String> {
-    resp.header("location")
-        .map(|l| provider_text(&displayed(l)))
+fn location_of(resp: &Response) -> Option<String> {
+    header(resp, "location").map(|l| provider_text(&displayed(&l)))
 }
 
 /// `error.message` du corps JSON d'une réponse d'erreur, normalisé ; `None` si le corps n'est pas
@@ -1053,38 +1063,22 @@ fn redirected(provider: &str, code: u16, location: Option<&str>) -> Error {
 
 /// Cause rustls si le transport a échoué sur le certificat du serveur.
 fn certificate_error(e: &ureq::Error) -> Option<rustls::Error> {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(c) = cause {
-        if let Some(r) = c.downcast_ref::<rustls::Error>() {
-            if matches!(r, rustls::Error::InvalidCertificate(_)) {
-                return Some(r.clone());
-            }
-        }
-        if let Some(io) = c.downcast_ref::<std::io::Error>() {
-            if let Some(r) = io.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
-                if matches!(r, rustls::Error::InvalidCertificate(_)) {
-                    return Some(r.clone());
-                }
-            }
-        }
-        cause = c.source();
-    }
-    None
+    let cause = match e {
+        ureq::Error::Rustls(cause) => cause,
+        ureq::Error::Io(io) => io.get_ref()?.downcast_ref::<rustls::Error>()?,
+        _ => return None,
+    };
+    matches!(cause, rustls::Error::InvalidCertificate(_)).then(|| cause.clone())
 }
 
 /// Vrai si une erreur de transport a pour cause un délai (E/S expirée).
 fn is_timeout(e: &ureq::Error) -> bool {
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
-    while let Some(c) = cause {
-        if let Some(io) = c.downcast_ref::<std::io::Error>() {
-            return matches!(
-                io.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            );
-        }
-        cause = c.source();
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    match e {
+        ureq::Error::Timeout(_) => true,
+        ureq::Error::Io(io) => matches!(io.kind(), TimedOut | WouldBlock),
+        _ => false,
     }
-    false
 }
 
 /// Du premier `{` au dernier `}` du texte (heuristique de dernier recours).
@@ -1165,9 +1159,11 @@ mod tests {
             ("https://SECRET@h:8443/x", "https://h:8443/x"),
             ("https://h/p?token=SECRET#SECRET", "https://h/p"),
             ("http://b@b:SECRET@h/p", "http://h/p"),
-            ("http:bob:SECRET@h/p", "http://h/p"),
+            ("http://u:SECRET@[::1]:80/p", "http://[::1]:80/p"),
             ("https://h/@equipe/v1", "https://h/@equipe/v1"),
-            // Adresses que ureq refuse.
+            // Adresses refusées.
+            ("http:bob:SECRET@h/p", "h/p"),
+            ("http://bob:99999@h/p", "http://h/p"),
             ("https://bob:SEC/RET@h/v1", "https://h/v1"),
             ("https://bob:SEC?RET@h/v1", "https://h/v1"),
             ("bob:SECRET@h/v1", "h/v1"),
@@ -1394,21 +1390,13 @@ mod tests {
         ureq::Error::from(std::io::Error::from(kind))
     }
 
+    fn request(method: &'static str, url: &str) -> Request {
+        Request::new(&agent(5, 1, &Tls::default()), method, url.into())
+    }
+
+    /// Erreur d'un envoi réel : adresse locale ou refusée avant tout envoi.
     fn real(url: &str) -> ureq::Error {
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(5))
-            .resolver(|addr: &str| -> std::io::Result<Vec<std::net::SocketAddr>> {
-                use std::net::ToSocketAddrs;
-                if addr.starts_with("127.0.0.1:") {
-                    addr.to_socket_addrs().map(|i| i.collect())
-                } else {
-                    Err(std::io::Error::other("résolution simulée en échec"))
-                }
-            })
-            .build()
-            .get(url)
-            .call()
-            .unwrap_err()
+        request("GET", url).run(None).unwrap_err()
     }
 
     #[test]
@@ -1445,14 +1433,53 @@ mod tests {
         let cert = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
         let e = ureq::Error::from(std::io::Error::new(std::io::ErrorKind::InvalidData, cert));
         assert!(!is_transient(&e));
+        // Autre échec de la poignée de main : retenté.
+        let other = rustls::Error::DecryptError;
+        let e = ureq::Error::from(std::io::Error::new(std::io::ErrorKind::InvalidData, other));
+        assert!(is_transient(&e));
     }
 
     #[test]
     fn req052_ac6_invalid_address_and_unknown_host_are_not_transient() {
         let e = real("http://exemple invalide/");
+        assert!(matches!(e, ureq::Error::BadUri(_)), "{e:?}");
         assert!(!is_transient(&e), "{e:?}");
-        let e = real("http://hote-introuvable.invalid/");
-        assert!(!is_transient(&e), "{e:?}");
+        // Hôte introuvable, classé sans interroger de DNS.
+        assert!(!is_transient(&ureq::Error::HostNotFound));
+        assert!(!is_transient(&io(std::io::ErrorKind::Other)));
+    }
+
+    /// Réponse d'en-tête `location` et de corps donnés, sans réseau.
+    fn response(location: &str, body: &[u8]) -> Response {
+        let location = ureq::http::HeaderValue::from_bytes(location.as_bytes()).unwrap();
+        ureq::http::Response::builder()
+            .header("location", location)
+            .body(ureq::Body::builder().data(body))
+            .unwrap()
+    }
+
+    #[test]
+    fn req299_ac6_location_accentuee_lue_en_utf8() {
+        let resp = response("/réponse?token=SECRET", b"");
+        assert_eq!(location_of(&resp).as_deref(), Some("/réponse"));
+    }
+
+    #[test]
+    fn req299_ac6_octets_invalides_toleres_sauf_resultats_de_lot() {
+        let body = b"{\"error\":{\"message\":\"a\xffb\"}}";
+        let text = read_text(response("/", body), false).unwrap();
+        assert_eq!(provider_error_message(&text).as_deref(), Some("a\u{fffd}b"));
+        assert!(read_text(response("/", body), true).is_err());
+    }
+
+    #[test]
+    fn req301_ac2_reponse_gzip_coupee_est_renvoyee_une_fois() {
+        let cut = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let e = ureq::Error::Decompress("gzip", cut);
+        assert!(matches!(
+            read_failure("openai", "http://h/p", &e),
+            Attempt::Retry { last: true, .. }
+        ));
     }
 
     #[test]
@@ -1544,7 +1571,7 @@ mod tests {
             listener.set_nonblocking(true).unwrap();
             let r = send_with(
                 "openai",
-                ureq::agent().post(&url),
+                request("POST", &url),
                 None,
                 &Retry::from_millis(1),
                 None,
@@ -1756,7 +1783,7 @@ mod tests {
             let t = Instant::now();
             let r = send(
                 "test",
-                agent.post(&url),
+                Request::new(&agent, "POST", url),
                 Some(&serde_json::json!({})),
                 &Retry::default(),
                 None,
@@ -1774,6 +1801,7 @@ mod tests {
     /// ne reçoivent leur réponse que toutes ensemble (4 connexions simultanées nécessaires).
     mod pool {
         use super::*;
+        use rustls::crypto::ring;
         use rustls::pki_types::pem::PemObject;
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
@@ -1919,7 +1947,7 @@ mod tests {
                     scope.spawn(move || {
                         let body = serde_json::json!({});
                         for round in 0..2 {
-                            let req = agent.post(url);
+                            let req = Request::new(agent, "POST", url.clone());
                             send(
                                 "test",
                                 req,
@@ -1964,11 +1992,10 @@ mod tests {
 
         fn run(replies: Vec<(u16, String)>) -> (Result<String>, u32) {
             let base = fake_server(replies);
-            let agent = agent(10, 1, &Tls::default());
             let stats = CallStats::default();
             let r = send(
                 "test",
-                agent.post(&format!("{base}/x")),
+                Request::new(&agent(10, 1, &Tls::default()), "POST", format!("{base}/x")),
                 Some(&serde_json::json!({})),
                 &Retry::from_millis(1),
                 None,

@@ -694,31 +694,31 @@ fn REQ111_AC8_rlimit_nproc_reserve_a_linux() {
     assert!(defauts.is_empty(), "{}", defauts.join("\n"));
 }
 
-/// Contrôle que chaque bloc `name` de `Cargo.lock` a une version au moins égale à `min`.
-fn verifie_version_lock(nom: &str, min: (u64, u64, u64), avis: &str) {
+/// Versions des blocs `nom` de `Cargo.lock`.
+fn versions_lock(nom: &str) -> Vec<(u64, u64, u64)> {
     let text =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock")).unwrap();
-    let mut trouves = 0;
-    for bloc in text.split("[[package]]") {
-        if !bloc.lines().any(|l| l == format!("name = \"{nom}\"")) {
-            continue;
-        }
-        trouves += 1;
-        let v = bloc
-            .lines()
-            .find_map(|l| l.strip_prefix("version = \""))
-            .and_then(|l| l.strip_suffix('"'))
-            .expect("version");
-        let n: Vec<u64> = v.split('.').map(|x| x.parse().unwrap()).collect();
-        assert!(
-            (n[0], n[1], n[2]) >= min,
-            "{nom} {v} < {}.{}.{} ({avis})",
-            min.0,
-            min.1,
-            min.2
-        );
+    text.split("[[package]]")
+        .filter(|bloc| bloc.lines().any(|l| l == format!("name = \"{nom}\"")))
+        .map(|bloc| {
+            let v = bloc
+                .lines()
+                .find_map(|l| l.strip_prefix("version = \""))
+                .and_then(|l| l.strip_suffix('"'))
+                .expect("version");
+            let n: Vec<u64> = v.split('.').map(|x| x.parse().unwrap()).collect();
+            (n[0], n[1], n[2])
+        })
+        .collect()
+}
+
+/// Contrôle que chaque bloc `name` de `Cargo.lock` a une version au moins égale à `min`.
+fn verifie_version_lock(nom: &str, min: (u64, u64, u64), avis: &str) {
+    let versions = versions_lock(nom);
+    for v in &versions {
+        assert!(*v >= min, "{nom} {v:?} < {min:?} ({avis})");
     }
-    assert!(trouves >= 1, "aucun bloc {nom} dans Cargo.lock");
+    assert!(!versions.is_empty(), "aucun bloc {nom} dans Cargo.lock");
 }
 
 #[test]
@@ -727,18 +727,14 @@ fn REQ209_AC1_pulldown_cmark_corrige_rustsec_2026_0433() {
 }
 
 #[test]
-fn REQ297_AC1_AC2_AC3_url_corrige_rustsec_2026_0592() {
-    verifie_version_lock("url", (2, 5, 9), "RUSTSEC-2026-0592");
-    // AC-297-2 : cargo deny ne s'exécute qu'en CI ; hors réseau, seule preuve : le job lance `check advisories`.
-    let ci = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
-    )
-    .unwrap();
-    assert!(
-        ci.contains("command: check advisories"),
-        "le job deny ne lance pas `check advisories`"
-    );
-    // AC-297-3 : non-régression, portée par la suite complète avec url 2.5.9.
+fn REQ301_AC1_AC2_AC4_ureq_3_seul_sans_url_ni_aws_lc_rs() {
+    let ureq = versions_lock("ureq");
+    assert_eq!(ureq.len(), 1, "{ureq:?}");
+    assert!(ureq[0] >= (3, 5, 2) && ureq[0] < (4, 0, 0), "{ureq:?}");
+    assert!(versions_lock("url").is_empty(), "bloc url");
+    assert!(versions_lock("aws-lc-rs").is_empty(), "bloc aws-lc-rs");
+    // AC-301-2 : non-régression, portée par les tests HTTP, TLS et lots existants avec ureq 3.
+    // AC-301-4 : `cargo deny` demande le réseau ; lancé à la tâche, puis par le job de CI (REQ-296).
 }
 
 #[test]
