@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "nephila-rs"
-version = "0.28.2"
+version = "0.29.0"
 dependencies = [
  "assert_cmd",
  "blake3",
