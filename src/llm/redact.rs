@@ -546,8 +546,13 @@ fn sql_tokens(text: &str) -> Vec<(Tok, usize, usize)> {
     let b = text.as_bytes();
     let mut toks = Vec::new();
     let mut i = 0;
+    // Dernier `]` trouvé (`b.len()` : il n'y en a plus), retenu d'un `[` à l'autre.
+    let mut bracket = 0;
     while i < b.len() {
         let c = b[i];
+        if c == b'[' && bracket <= i {
+            bracket = text[i + 1..].find(']').map_or(b.len(), |e| i + 1 + e);
+        }
         if c.is_ascii_whitespace() {
             i += 1;
         } else if text[i..].starts_with("--") {
@@ -557,7 +562,7 @@ fn sql_tokens(text: &str) -> Vec<(Tok, usize, usize)> {
                 Some(e) => i += e + 4,
                 None => break,
             }
-        } else if c == b'\'' || c == b'"' || c == b'`' || (c == b'[' && text[i..].contains(']')) {
+        } else if c == b'\'' || c == b'"' || c == b'`' || (c == b'[' && bracket < b.len()) {
             let close = if c == b'[' { b']' } else { c };
             let mut j = i + 1;
             let end = loop {
@@ -994,6 +999,41 @@ mod tests {
             ("x = 1; pwd = 'abc\nfin".into(), 0)
         );
         assert_eq!(r("a.sql", "pwd = 'a\nb'").0, "pwd = '***\n***'");
+    }
+
+    #[test]
+    fn req264_ac13_crochets_temps() {
+        let brackets = "[".repeat(1_000_000);
+        let t = format!("{brackets}\npassword = 'x'");
+        let start = std::time::Instant::now();
+        let (out, n) = redact("a.sql", &t);
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        assert!(
+            out == format!("{brackets}\npassword = '***'"),
+            "seule la valeur doit changer"
+        );
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn req264_ac14_crochets() {
+        assert_eq!(
+            r(
+                "a.sql",
+                "INSERT INTO [u] ([id], [api_key]) VALUES (1, 'k');"
+            ),
+            (
+                "INSERT INTO [u] ([id], [api_key]) VALUES (1, '***');".into(),
+                1
+            )
+        );
+        assert_eq!(
+            r("a.sql", "[a\nb] password = 'x'"),
+            ("[a\nb] password = '***'".into(), 1)
+        );
+        let same = "[a\npassword = 'x'\n]";
+        assert_eq!(r("a.sql", same), (same.into(), 0));
     }
 
     #[test]

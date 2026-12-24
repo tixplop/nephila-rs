@@ -40,12 +40,25 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '@')
 }
 
+/// Position du premier `]` ou saut de ligne après `i` (`chars.len()` à défaut). `last` est la
+/// réponse précédente : encore après `i`, elle reste la bonne, sans relire la ligne (REQ-030).
+fn bracket_end(chars: &[char], i: usize, last: usize) -> usize {
+    if last > i {
+        return last;
+    }
+    chars[i + 1..]
+        .iter()
+        .position(|&c| c == ']' || c == '\n')
+        .map_or(chars.len(), |e| i + 1 + e)
+}
+
 /// Découpe `src` en jetons ; en cas d'erreur lexicale, le flux s'arrête là.
 fn lex(src: &str) -> Lexed {
     let chars: Vec<char> = src.chars().collect();
     let at = |i: usize| chars.get(i).copied();
     let mut out = Lexed::default();
     let mut i = 0;
+    let mut bracket = 0;
     while i < chars.len() {
         let c = chars[i];
         match c {
@@ -115,10 +128,8 @@ fn lex(src: &str) -> Lexed {
             }
             '[' => {
                 // `[nom]` sur une seule ligne ; sinon crochet ordinaire (`int[]`).
-                let mut j = i + 1;
-                while j < chars.len() && chars[j] != ']' && chars[j] != '\n' {
-                    j += 1;
-                }
+                bracket = bracket_end(&chars, i, bracket);
+                let j = bracket;
                 if at(j) == Some(']') && j > i + 1 {
                     let name: String = chars[i + 1..j].iter().collect();
                     out.tokens.push(Tok::Name(name.to_lowercase()));
@@ -190,6 +201,7 @@ pub(crate) fn bulk_ranges(text: &str) -> Vec<Range<usize>> {
     let mut stdin = false;
     let mut copy = false;
     let mut i = 0;
+    let mut bracket = 0;
     while i < chars.len() {
         let c = chars[i];
         let mut terminator = false;
@@ -233,12 +245,9 @@ pub(crate) fn bulk_ranges(text: &str) -> Vec<Range<usize>> {
                 }
             }
             '[' => {
-                let mut j = i + 1;
-                while j < chars.len() && chars[j] != ']' && chars[j] != '\n' {
-                    j += 1;
-                }
-                i = if at(j) == Some(']') && j > i + 1 {
-                    j + 1
+                bracket = bracket_end(&chars, i, bracket);
+                i = if at(bracket) == Some(']') && bracket > i + 1 {
+                    bracket + 1
                 } else {
                     i + 1
                 };
@@ -840,6 +849,32 @@ mod tests {
         let f = run("CREATE TABLE c AS SELECT * FROM orders;\nCREATE TABLE tree (id INT, parent INT REFERENCES tree(id));");
         assert_eq!(refs(&f), [t("table:tree", "tree")]);
         assert_eq!(tables(&f).len(), 2);
+    }
+
+    /// AC-030-7
+    #[test]
+    fn req030_ac7_crochets_temps() {
+        let text = format!("CREATE TABLE a (id INT);\n{}", "[".repeat(1_000_000));
+        let start = std::time::Instant::now();
+        let f = run(&text);
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        assert_eq!(tables(&f), [t("a", "table")]);
+        assert!(f.warnings.is_empty());
+    }
+
+    /// AC-030-8
+    #[test]
+    fn req030_ac8_crochets() {
+        let f = run("CREATE TABLE a (x int[], y int[3]);\n\
+             CREATE TABLE [a b].[C] (id INT);\n\
+             SELECT [ x;\n\
+             CREATE TABLE [d] (id INT);\n");
+        assert_eq!(
+            tables(&f),
+            [t("a", "table"), t("a b.c", "table"), t("d", "table")]
+        );
+        assert!(f.warnings.is_empty());
     }
 
     #[test]

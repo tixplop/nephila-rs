@@ -571,6 +571,21 @@ mod tests {
         );
     }
 
+    /// AC-240-7
+    #[test]
+    fn req240_ac7_crochets_temps() {
+        let head = "INSERT INTO b ([nom]) VALUES ('";
+        let insert = format!("{head}{}');", "v".repeat(3000 - head.len() - 3));
+        let brackets = "[".repeat(1_000_000);
+        let t = format!("{brackets};\n{insert}\nCREATE TABLE b (id INT);\n");
+        let start = std::time::Instant::now();
+        let out = for_llm("a.sql", &t, 60_000);
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        let expected = format!("{}{brackets};\nCREATE TABLE b (id INT);\n", mark(&t, 1));
+        assert!(out == expected, "seul l'INSERT doit être retiré");
+    }
+
     /// AC-240-3 : `stdin` hors d'un COPY n'étend rien.
     #[test]
     fn req240_ac3_stdin_hors_copy() {
