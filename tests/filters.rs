@@ -293,6 +293,132 @@ fn req037_ac16_lecture_impossible() {
     assert_eq!(err.lines().count(), 1);
 }
 
+const NOT_REGULAR: &str = "fichier ordinaire attendu (ni lien symbolique, ni dossier)";
+const TOO_BIG: &str = "fichier trop gros (au plus 1 Mio)";
+
+/// Les trois commandes d'AC-037-19 à AC-037-23 qui lisent le fichier de projet.
+const READERS: [&[&str]; 3] = [
+    &["build", "--no-llm"],
+    &["status"],
+    &["query", "search", "x"],
+];
+
+/// Refus de lecture : code 1, stdout vide, la seule ligne d'E-6 sur `shown`, `.nephila/` absent.
+/// La limite de temps fait échouer une lecture qui attendrait sans fin (tube).
+fn assert_refused(e: &Env, mut c: Command, args: &[&str], shown: &str, cause: &str) {
+    let o = c
+        .args(args)
+        .timeout(std::time::Duration::from_secs(10))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{args:?}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "", "{args:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        format!("erreur: {shown} : lecture impossible : {cause}\n"),
+        "{args:?}"
+    );
+    assert!(!e.repo.join(".nephila").exists(), "{args:?}");
+}
+
+fn assert_refused_in_repo(e: &Env, args: &[&str], cause: &str) {
+    let mut c = e.command();
+    c.arg("-C").arg(&e.repo);
+    let shown = e.repo.join(".nephila.toml").display().to_string();
+    assert_refused(e, c, args, &shown, cause);
+}
+
+#[cfg(unix)]
+#[test]
+fn req037_ac19_ac23_lien_symbolique_refuse() {
+    let e = base_repo();
+    let target = e.repo.parent().unwrap().join("dehors.toml");
+    fs::write(&target, "exclude = [\"docs/\"]\n").unwrap();
+    let link = e.repo.join(".nephila.toml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for args in READERS {
+        assert_refused_in_repo(&e, args, NOT_REGULAR);
+    }
+    let mut c = e.command();
+    c.current_dir(&e.repo);
+    assert_refused(&e, c, &["status"], "./.nephila.toml", NOT_REGULAR);
+    fs::remove_file(&target).unwrap();
+    for args in READERS {
+        assert_refused_in_repo(&e, args, NOT_REGULAR);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn req037_ac20_ac23_dossier_et_tube_refuses() {
+    let e = base_repo();
+    let path = e.repo.join(".nephila.toml");
+    fs::create_dir(&path).unwrap();
+    for args in READERS {
+        assert_refused_in_repo(&e, args, NOT_REGULAR);
+    }
+    fs::remove_dir(&path).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    for args in READERS {
+        assert_refused_in_repo(&e, args, NOT_REGULAR);
+    }
+}
+
+#[test]
+fn req037_ac23_fichier_trop_gros() {
+    let e = base_repo();
+    let path = e.repo.join(".nephila.toml");
+    // 1 048 577 octets : `head`, remplissage, puis `tail`.
+    let write = |head: &str, tail: &str| {
+        let fill = "x".repeat(1_048_577 - head.len() - tail.len());
+        fs::write(&path, format!("{head}{fill}{tail}")).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 1_048_577);
+    };
+    write("exclude = [\"docs/\"]\n#", "");
+    for args in READERS {
+        assert_refused_in_repo(&e, args, TOO_BIG);
+    }
+    let shown = "./.nephila.toml";
+    let mut c = e.command();
+    c.current_dir(&e.repo);
+    assert_refused(&e, c, &["status"], shown, TOO_BIG);
+    write("pas du TOML [[[\n", "");
+    assert_refused_in_repo(&e, &["status"], TOO_BIG);
+    // `é` (2 octets) à cheval sur la limite de 1 Mio.
+    write("exclude = []\n#", "é");
+    assert_refused_in_repo(&e, &["status"], TOO_BIG);
+}
+
+#[cfg(unix)]
+#[test]
+fn req037_ac22_depot_ouvert_par_un_lien() {
+    let e = base_repo();
+    e.project("exclude = [\"docs/\"]\n");
+    let link = e.repo.parent().unwrap().join("lien");
+    std::os::unix::fs::symlink(&e.repo, &link).unwrap();
+    for args in [
+        ["build", "--no-llm"].as_slice(),
+        &["export", "--output", "-"],
+    ] {
+        let o = e
+            .command()
+            .arg("-C")
+            .arg(&link)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}");
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(!out.contains("docs/legacy/old.md"), "{out}");
+        if args[0] == "build" {
+            assert!(out.contains("2 fichiers exclus par les filtres"), "{out}");
+        } else {
+            assert!(out.contains("README.md"), "{out}");
+        }
+    }
+}
+
 /// Dépôt `repo` : graphe de référence d'un dépôt dont on a retiré `removed` (ou d'un dépôt avec
 /// filtre), comparé par `export --output -`.
 fn graph_without(fixture: &str, remove: &[&str]) -> String {

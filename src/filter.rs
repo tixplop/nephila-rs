@@ -3,6 +3,8 @@
 //! de REQ-004 et ne peuvent jamais en réinclure un fichier.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -14,6 +16,9 @@ use crate::escape;
 
 /// Nom du fichier de projet, à la racine du dépôt.
 pub const PROJECT_FILE: &str = ".nephila.toml";
+
+/// Taille maximale du fichier de projet : 1 Mio (DEC-230).
+const PROJECT_FILE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Les 15 types de fichiers pris en charge, dans l'ordre de la table de REQ-037.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -279,13 +284,33 @@ const EXAMPLES: [(&str, &str); 2] = [
     ("exclude_types", "exclude_types = [\"json\"]"),
 ];
 
+/// Texte du fichier de projet : fichier ordinaire seulement, sans suivre de lien, et
+/// `PROJECT_FILE_MAX_BYTES` au plus (DEC-230). La taille est contrôlée avant le contenu UTF-8.
+fn read_project_file(path: &Path) -> io::Result<String> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other(
+            "fichier ordinaire attendu (ni lien symbolique, ni dossier)",
+        ));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(PROJECT_FILE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > PROJECT_FILE_MAX_BYTES {
+        return Err(io::Error::other("fichier trop gros (au plus 1 Mio)"));
+    }
+    let mut text = String::new();
+    bytes.as_slice().read_to_string(&mut text)?;
+    Ok(text)
+}
+
 impl ProjectFile {
     /// Lit le fichier de projet ; absent ou vide : aucun filtre ni réglage. Erreurs en une
     /// ligne (E-1 à E-6, E-9, E-10), chemin = `repo` + `/.nephila.toml` sans normalisation.
     pub fn load(repo: &Path) -> Result<ProjectFile> {
         let path = repo.join(PROJECT_FILE);
         let shown = path.display().to_string();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read_project_file(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ProjectFile::default()),
             Err(e) => {
@@ -668,5 +693,36 @@ mod tests {
         let s = scope(&["src/**", "lib/**"], &[], &["src/**"], &[]);
         assert!(s.contains("src/a.ts"));
         assert!(!s.contains("lib/a.ts"));
+    }
+
+    #[test]
+    fn req037_ac21_taille_limite() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |tail: &[u8], size: usize| {
+            let mut bytes = b"exclude = [\"docs/\"]\n#".to_vec();
+            bytes.resize(size - tail.len(), b'x');
+            bytes.extend_from_slice(tail);
+            std::fs::write(dir.path().join(PROJECT_FILE), bytes).unwrap();
+            ProjectFile::load(dir.path())
+        };
+        let max = 1_048_576;
+        let file = load(b"", max).unwrap();
+        assert_eq!(file.filters.patterns, ["docs/"]);
+        let too_big = format!(
+            "{} : lecture impossible : fichier trop gros (au plus 1 Mio)",
+            dir.path().join(PROJECT_FILE).display()
+        );
+        assert_eq!(load(b"", max + 1).unwrap_err().to_string(), too_big);
+        // `€` (3 octets) commence au dernier octet permis : coupé par la limite de lecture.
+        assert_eq!(
+            load("€".as_bytes(), max + 2).unwrap_err().to_string(),
+            too_big
+        );
+        // Contenu non UTF-8 sous la limite : la cause système est inchangée.
+        let err = load(&[0xff], 100).unwrap_err().to_string();
+        assert!(
+            err.ends_with(" : lecture impossible : stream did not contain valid UTF-8"),
+            "{err}"
+        );
     }
 }
