@@ -1,6 +1,6 @@
 //! AC-073-7 : aucune mise à jour atomique manuelle (`compare_exchange`, `.fetch_update(`) dans les
 //! sources ; la réservation du budget passe par `try_update` (REQ-073, DEC-089).
-//! REQ-076 : chaîne d'outils minimale déclarée (`rust-version = "1.99"`) et tests de performance
+//! REQ-076 : chaîne d'outils minimale déclarée (`rust-version = "1.100"`) et tests de performance
 //! sans attente réelle.
 
 #![allow(non_snake_case)]
@@ -40,14 +40,14 @@ fn req073_ac7_aucune_mise_a_jour_atomique_manuelle() {
 }
 
 #[test]
-fn req076_ac1_rust_version_1_99() {
+fn req076_ac1_rust_version_1_100() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let text = std::fs::read_to_string(path).unwrap();
     let table: toml::Table = toml::from_str(&text).unwrap();
     let version = table["package"]
         .get("rust-version")
         .and_then(|v| v.as_str());
-    assert_eq!(version, Some("1.99"));
+    assert_eq!(version, Some("1.100"));
 }
 
 #[test]
@@ -231,11 +231,12 @@ fn req123_ac1_rust_toolchain_toml() {
     let table: toml::Table = toml::from_str(&text).unwrap();
     let tc = table["toolchain"].as_table().expect("table toolchain");
     let channel = tc.get("channel").and_then(|v| v.as_str());
-    assert_eq!(channel, Some("1.99.0"));
+    assert_eq!(channel, Some("1.100.1"));
     let cargo: toml::Table =
         toml::from_str(&std::fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
     let rv = cargo["package"]["rust-version"].as_str().unwrap();
-    assert_eq!(channel, Some(format!("{rv}.0").as_str()));
+    let sans_correctif = channel.and_then(|c| c.rsplit_once('.')).map(|(v, _)| v);
+    assert_eq!(sans_correctif, Some(rv));
     let comps: Vec<&str> = tc["components"]
         .as_array()
         .expect("components")
@@ -246,6 +247,17 @@ fn req123_ac1_rust_toolchain_toml() {
         comps.contains(&"rustfmt") && comps.contains(&"clippy"),
         "{comps:?}"
     );
+}
+
+#[test]
+fn req123_ac3_rustc_de_la_chaine_epinglee() {
+    let out = std::process::Command::new("rustc")
+        .arg("--version")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("rustc introuvable");
+    let version = String::from_utf8_lossy(&out.stdout);
+    assert!(version.starts_with("rustc 1.100.1 "), "{version}");
 }
 
 fn cherche_statiques(dir: &Path, root: &Path, found: &mut Vec<String>) {

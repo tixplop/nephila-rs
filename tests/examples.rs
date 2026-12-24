@@ -921,11 +921,11 @@ fn REQ071_AC6_exemples_et_readme_sans_fils_d_analyse() {
 }
 
 #[test]
-fn req076_ac2_readme_prerequis_rust_1_99() {
+fn req076_ac2_readme_prerequis_rust_1_100() {
     let readme =
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
             .unwrap();
-    let expected = "Prérequis : Rust 1.99 ou plus récent (`cargo`). Aucune dépendance système : SQLite est intégré au binaire.";
+    let expected = "Prérequis : Rust 1.100 ou plus récent (`cargo`). Aucune dépendance système : SQLite est intégré au binaire.";
     assert!(
         readme.lines().any(|l| l == expected),
         "ligne absente : {expected}"
@@ -3709,4 +3709,14 @@ fn REQ137_AC4_readme_noms_non_utf8_sous_macos() {
     let sec = readme_section(&repo_file("README.md"), "## Développement");
     let want = "Sous macOS, les tests des noms de fichiers non UTF-8 ne vérifient rien (APFS les refuse) : les lancer sous Linux.";
     assert!(sec.lines().any(|l| l == want), "ligne absente : {want}");
+}
+
+#[test]
+fn req123_ac5_readme_cite_la_chaine_epinglee() {
+    let table: toml::Table = toml::from_str(&repo_file("rust-toolchain.toml")).unwrap();
+    let channel = table["toolchain"]["channel"].as_str().expect("channel");
+    let sec = readme_section(&repo_file("README.md"), "## Développement");
+    for needle in ["rust-toolchain.toml".to_string(), format!("Rust {channel}")] {
+        assert!(sec.contains(&needle), "absent : {needle}");
+    }
 }

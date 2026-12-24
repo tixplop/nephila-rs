@@ -81,7 +81,7 @@ install nephila-$V-$T/nephila ~/.local/bin/
 
 ### Depuis les sources
 
-Prérequis : Rust 1.99 ou plus récent (`cargo`). Aucune dépendance système : SQLite est intégré au binaire.
+Prérequis : Rust 1.100 ou plus récent (`cargo`). Aucune dépendance système : SQLite est intégré au binaire.
 
 ```sh
 cargo install --locked --path . # installe nephila dans ~/.cargo/bin
@@ -626,7 +626,7 @@ Un graphe 0.18 à 0.24 est migré sur place par le premier `nephila update` ou `
 
 La CI (`.github/workflows/ci.yml`) lance le lint, les tests sur Linux, les tests de la vue et `cargo deny check advisories` à chaque push sur `master` et pull request ; chaque lundi, elle passe aussi l'audit, les performances et clippy beta.
 
-Les actions sont épinglées par SHA et Dependabot (`.github/dependabot.yml`) propose les mises à jour. La chaîne d'outils est épinglée par `rust-toolchain.toml` à Rust 1.99.0 ; une montée change ensemble `channel`, `rust-version` et les `toolchain:` des workflows.
+Les actions sont épinglées par SHA et Dependabot (`.github/dependabot.yml`) propose les mises à jour. La chaîne d'outils est épinglée par `rust-toolchain.toml` à Rust 1.100.1 ; une montée change ensemble `channel`, `rust-version` et les `toolchain:` des workflows.
 
 **Publier une version** : mettre à jour `version` dans `Cargo.toml` et le README, puis pousser un tag identique ; `release.yml` publie les archives et `SHA256SUMS`.
 
