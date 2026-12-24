@@ -897,6 +897,10 @@ fn attempt(
         Err(e) if is_timeout(&e) => Attempt::Done(Err(Error::Timeout(format!(
             "délai dépassé avec {provider} sur {url} ({e}) ; augmentez timeout_secs"
         )))),
+        // Adresse refusée par `run` (DEC-237) : rien n'est parti, la cause dit quoi corriger.
+        Err(ureq::Error::BadUri(_)) => Attempt::Done(Err(Error::Network(format!(
+            "erreur réseau avec {provider} sur {url} : adresse invalide (attendu : http:// ou https://, hôte sans accent, aucune espace) ; corrigez base_url"
+        )))),
         Err(e) => match certificate_error(&e) {
             Some(cause) => Attempt::Done(Err(certificate_refused(provider, &url, &cause))),
             None => {

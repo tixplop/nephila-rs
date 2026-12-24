@@ -878,6 +878,19 @@ impl ServedEnv {
         }
     }
 
+    /// Remplace `base_url` dans la configuration, le dépôt restant construit.
+    fn set_base_url(&self, url: &str) {
+        let text = std::fs::read_to_string(&self.config).unwrap();
+        let text: String = text
+            .lines()
+            .map(|l| match l.starts_with("base_url = ") {
+                true => format!("base_url = \"{url}\"\n"),
+                false => format!("{l}\n"),
+            })
+            .collect();
+        std::fs::write(&self.config, text).unwrap();
+    }
+
     fn run(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().unwrap()
     }
@@ -1090,20 +1103,23 @@ fn req299_ac3_refus_et_erreurs_du_serveur_sans_secret() {
     }
 }
 
-fn late_reply_without_secret(provider: &str) {
+/// Réponse trop tardive : `base_url` est donnée par `base(port)`, l'adresse affichée par
+/// `shown(port)`.
+fn late_reply(provider: &str, base: fn(&str) -> String, shown: fn(&str) -> String) {
     let s = FakeServer::start_with_delays(vec![(200, "{}".into(), 1500)]);
     let port = port_of(&s);
-    let env = ServedEnv::new(
-        provider,
-        &secret_url(&port),
-        "timeout_secs = 1\n",
-        &[doc("a")],
-    );
+    let env = ServedEnv::new(provider, &base(&port), "timeout_secs = 1\n", &[doc("a")]);
     let err = no_secret(&env.run(&["build", "--verbose"]), provider);
-    let url = format!("http://127.0.0.1:{port}/");
+    let url = shown(&port);
     let start = format!("délai dépassé avec {provider} sur {url} (");
     let rest = after_single_address(&err, &start, &port);
     assert!(rest.ends_with(") ; augmentez timeout_secs"), "{err}");
+}
+
+fn late_reply_without_secret(provider: &str) {
+    late_reply(provider, secret_url, |port| {
+        format!("http://127.0.0.1:{port}/")
+    });
 }
 
 #[test]
@@ -1221,6 +1237,97 @@ fn req299_ac7_debut_de_ligne_d_une_connexion_refusee() {
         "{err}"
     );
     assert_no_mark(&err);
+}
+
+/// Fin de ligne d'une adresse refusée (AC-299-9).
+const BAD_ADDRESS: &str = " : adresse invalide (attendu : http:// ou https://, hôte sans accent, aucune espace) ; corrigez base_url";
+
+/// Dépôt construit sans LLM, avec une classe à interroger et un document à enrichir.
+fn built_env() -> ServedEnv {
+    let code = "package p;\npublic class Alpha {}\n".to_string();
+    let env = ServedEnv::new(
+        "openai",
+        "http://127.0.0.1:1",
+        "",
+        &[("Alpha.java", code), doc("a")],
+    );
+    assert!(env.run(&["build", "--no-llm"]).status.success());
+    env
+}
+
+#[test]
+fn req299_ac8_adresse_refusee_sans_envoi_ni_secret() {
+    let s = FakeServer::start(vec![]);
+    let port = port_of(&s);
+    let env = built_env();
+    for url in [
+        format!("http://bob:SEC?RET@127.0.0.1:{port}"),
+        format!("ftp://127.0.0.1:{port}"),
+    ] {
+        env.set_base_url(&url);
+        let ask = env.run(&["query", "ask", "Alpha"]);
+        assert_eq!(ask.status.code(), Some(1), "{url} : {ask:?}");
+        // `query ask` ne trace pas ses attentes : `build --verbose` montre un nouvel essai.
+        let build = env.run(&["build", "--verbose"]);
+        for o in [&ask, &build] {
+            for stream in [&o.stdout, &o.stderr] {
+                let text = String::from_utf8_lossy(stream);
+                for secret in ["bob", "SEC", "RET"] {
+                    assert!(!text.contains(secret), "{url} {secret} : {text}");
+                }
+            }
+        }
+        let err = String::from_utf8_lossy(&ask.stderr);
+        assert_eq!(err.lines().count(), 1, "{url} : {err}");
+        assert!(err.starts_with("erreur: "), "{url} : {err}");
+        let err = String::from_utf8_lossy(&build.stderr);
+        assert!(err.contains("adresse invalide"), "{url} : {err}");
+        assert!(!err.contains("nouvel essai"), "{url} : {err}");
+    }
+    assert_eq!(s.connections(), 0);
+}
+
+#[test]
+fn req299_ac9_adresse_refusee_dit_quoi_corriger() {
+    let s = FakeServer::start(vec![]);
+    let port = port_of(&s);
+    let env = built_env();
+    let first = format!("http:127.0.0.1:{port}");
+    for url in [
+        first.clone(),
+        "http://modèles.invalid".to_string(),
+        format!("http://127.0.0.1:{port}/a b"),
+        format!("ftp://127.0.0.1:{port}"),
+    ] {
+        env.set_base_url(&url);
+        let o = env.run(&["query", "ask", "Alpha"]);
+        assert_eq!(o.status.code(), Some(1), "{url} : {o:?}");
+        assert!(o.stdout.is_empty(), "{url} : {o:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            format!(
+                "erreur: erreur réseau avec openai sur {url}/v1/chat/completions{BAD_ADDRESS}\n"
+            ),
+        );
+    }
+    env.set_base_url(&first);
+    let err = String::from_utf8(env.run(&["build"]).stderr).unwrap();
+    let want = format!("erreur réseau avec openai sur {first}/v1/chat/completions{BAD_ADDRESS}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("avertissement:") && l.ends_with(&want) && l.contains("a.md")),
+        "{err}"
+    );
+    assert_eq!(s.connections(), 0);
+}
+
+#[test]
+fn req299_ac9_delai_depasse_sans_identifiants() {
+    late_reply(
+        "openai",
+        |port| format!("http://127.0.0.1:{port}"),
+        |port| format!("http://127.0.0.1:{port}/v1/chat/completions"),
+    );
 }
 
 // ---- REQ-301 : les variables de proxy restent ignorées ----
