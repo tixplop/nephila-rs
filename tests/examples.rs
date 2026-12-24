@@ -857,16 +857,6 @@ fn REQ041_AC11_blocs_des_options_llm_de_l_exemple_de_config() {
     }
 }
 
-fn cargo_minor() -> String {
-    let toml = repo_file("Cargo.toml");
-    let v = toml
-        .lines()
-        .find_map(|l| l.strip_prefix("version = \""))
-        .and_then(|l| l.strip_suffix('"'))
-        .expect("version de Cargo.toml");
-    v.split('.').take(2).collect::<Vec<_>>().join(".")
-}
-
 fn block_ending_at(text: &str, last: &str) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let end = lines
@@ -1246,7 +1236,6 @@ fn REQ134_AC2_ligne_config_d_exemple_du_readme_est_la_sortie_reelle() {
 
 #[test]
 fn REQ229_AC2_version_0_28_0() {
-    assert_eq!(cargo_minor(), "0.28");
     let toml = repo_file("Cargo.toml");
     let v = toml
         .lines()
