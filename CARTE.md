@@ -57,7 +57,8 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Cargo.toml, Cargo.lock — dépendances (rusqlite, tree-sitter, ureq, rustls…), `rust-version`
 - rust-toolchain.toml — chaîne Rust épinglée
 - .github/workflows/ci.yml, release.yml, .github/dependabot.yml — CI (jobs dont `deny`), publication, mises à jour
-- .config/nextest.toml — réglages nextest
+- .config/nextest.toml — réglages nextest, rapport JUnit (`.test-data/junit/nextest.xml`)
+- .jscpd-baseline.json — doublons de `src/` déjà connus, ignorés par `lint` (jscpd)
 - examples/ — exemples de configuration
 
 ## Tests
