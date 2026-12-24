@@ -89,4 +89,4 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Cache d'enrichissements : REQ-295 → src/cache.rs, src/store/cache.rs
 - Sous-systèmes nommés : REQ-261, REQ-262 → src/subsystems.rs, src/llm/subsystem.rs
 - LLM simulé pour les tests : REQ-003 → src/llm/mock.rs, src/llm/mod.rs
-- Lecture SQL, réduction des INSERT/COPY, masquage des valeurs sensibles : REQ-030, REQ-240, REQ-264 → src/parse/sql.rs, src/excerpt.rs, src/llm/redact.rs
+- Lecture SQL, réduction des INSERT/COPY, masquage des valeurs sensibles : REQ-030, REQ-240, REQ-264, REQ-265 → src/parse/sql.rs, src/excerpt.rs, src/llm/redact.rs, src/llm/enrich.rs, src/config.rs

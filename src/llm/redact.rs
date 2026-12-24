@@ -36,7 +36,13 @@ const DEPENDENCY_KEYS: [&str; 7] = [
 pub fn is_targeted(t: FileType) -> bool {
     matches!(
         t,
-        FileType::Yaml | FileType::Json | FileType::Xml | FileType::Sql | FileType::Npm
+        FileType::Yaml
+            | FileType::Json
+            | FileType::Xml
+            | FileType::Sql
+            | FileType::Npm
+            | FileType::Maven
+            | FileType::Ivy
     )
 }
 
@@ -77,7 +83,7 @@ pub fn redact<'a>(path: &str, text: &'a str) -> (Cow<'a, str>, usize) {
         FileType::Yaml => redact_yaml(text),
         FileType::Json => redact_json(text, false),
         FileType::Npm => redact_json(text, true),
-        FileType::Xml => redact_xml(text),
+        FileType::Xml | FileType::Maven | FileType::Ivy => redact_xml(text),
         FileType::Sql => redact_sql(text),
         _ => (text.to_string(), 0),
     };
@@ -1047,8 +1053,6 @@ mod tests {
             "a.scala",
             "a.js",
             "a.ts",
-            "pom.xml",
-            "ivy.xml",
             "build.gradle",
         ];
         assert_eq!(FileType::ALL.len(), 15);
@@ -1056,7 +1060,7 @@ mod tests {
         for ft in FileType::ALL {
             visés += usize::from(is_targeted(ft));
         }
-        assert_eq!(visés, 5);
+        assert_eq!(visés, 7);
         for p in paths {
             assert!(!is_targeted(FileType::of(p).unwrap()), "{p}");
             let (o, n) = redact(p, t);
@@ -1068,10 +1072,19 @@ mod tests {
             ("package.json", "{\n \"token\": \"x\"\n}\n"),
             ("a.xml", "<a>\n <password>x</password>\n</a>\n"),
             ("a.sql", "UPDATE u\nSET pwd = 'x';\n"),
+            (
+                "pom.xml",
+                "<project>\n <password>x</password>\n</project>\n",
+            ),
+            (
+                "ivy.xml",
+                "<ivy-module>\n <c passwd=\"x\"/>\n</ivy-module>\n",
+            ),
         ];
         for (p, w) in wellformed {
             let (o, n) = redact(p, w);
             assert!(n > 0 && !o.contains("x</") && !o.contains("'x'"), "{p}");
+            assert!(!o.contains("\"x\""), "{p}");
             assert_eq!(o.matches('\n').count(), w.matches('\n').count(), "{p}");
             let (o, n) = redact(p, t);
             assert!(n > 0 && !o.contains("AA"), "{p}");
@@ -1092,6 +1105,8 @@ mod tests {
             ("a.sql", "$a$ pwd 'x'\n"),
             ("a.yml", "password: é\n  - [\n"),
             ("package.json", "{\"dependencies\": {\"é\n"),
+            ("pom.xml", "<project>\n<password>é\n<a token=\"x\n"),
+            ("ivy.xml", "<ivy-module>\n<c passwd='é\n<![CDATA[\n"),
         ];
         for (p, s) in bad {
             let (o, _) = redact(p, s);
@@ -1112,6 +1127,26 @@ mod tests {
             let (o, n) = redact(p, s);
             assert!(n > 0, "{p}");
             assert_eq!(o.matches('\n').count(), s.matches('\n').count(), "{p}");
+        }
+    }
+
+    #[test]
+    fn req264_ac15_pom_et_ivy() {
+        let props = "<properties><db.password>x</db.password><jdk>21</jdk></properties>";
+        assert_eq!(r("pom.xml", props), (props.replace(">x<", ">***<"), 1));
+        for same in [
+            "<password>${env.DB_PWD}</password>",
+            "<dependency><groupId>io.a</groupId><artifactId>jsonwebtoken</artifactId><version>1.0</version></dependency>",
+        ] {
+            assert_eq!(r("pom.xml", same), (same.into(), 0));
+        }
+        let cred = "<credentials host=\"h\" username=\"u\" passwd=\"x\"/>";
+        assert_eq!(r("ivy.xml", cred), (cred.replace("\"x\"", "\"***\""), 1));
+        let dep = "<dependency org=\"a\" name=\"token-lib\" rev=\"1.0\"/>";
+        assert_eq!(r("ivy.xml", dep), (dep.into(), 0));
+        let pem = "<data>\n-----BEGIN X-----\nAA\n-----END X-----\n</data>\n";
+        for p in ["pom.xml", "ivy.xml"] {
+            assert_eq!(r(p, pem), (pem.replace("AA", "***"), 1), "{p}");
         }
     }
 

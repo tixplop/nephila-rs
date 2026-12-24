@@ -3354,12 +3354,13 @@ fn REQ263_AC7_readme_paragraphe_noms_de_sous_systemes() {
 
 const REDACT_BLOCK: &str = concat!(
     "# Masque les secrets avant l'envoi au LLM. Booléen ; défaut : true.\n",
-    "# Dans les fichiers YAML, JSON, XML, SQL et package.json, la valeur d'une clé sensible et le\n",
-    "# contenu d'un bloc PEM sont remplacés par *** ; la clé reste lisible. Une clé est sensible si\n",
-    "# son nom contient, sans égard à la casse : password, passwd, pwd, secret, token, credential,\n",
-    "# apikey, api_key, api-key, privatekey, private_key ou private-key.\n",
-    "# Un secret sous un autre nom, dans un commentaire ou dans un autre type de fichier part tel\n",
-    "# quel. false envoie ces valeurs au LLM. Changer ce réglage réenrichit une fois ces fichiers.\n",
+    "# Dans les fichiers YAML, JSON, XML, SQL, package.json, pom.xml et ivy.xml, la valeur d'une clé\n",
+    "# sensible et le contenu d'un bloc PEM sont remplacés par *** ; la clé reste lisible. Une clé est\n",
+    "# sensible si son nom contient, sans égard à la casse : password, passwd, pwd, secret, token,\n",
+    "# credential, apikey, api_key, api-key, privatekey, private_key ou private-key.\n",
+    "# Un secret sous un autre nom, dans un commentaire, dans un script Gradle ou dans un autre type de\n",
+    "# fichier part tel quel. false envoie ces valeurs au LLM. Changer ce réglage réenrichit une fois\n",
+    "# ces fichiers.\n",
     "# Lue ici seulement, pour qu'un dépôt cloné ne puisse pas couper le masquage :\n",
     "# .nephila.toml la refuse.\n",
     "# enrich_redact = true\n"
@@ -3390,7 +3391,7 @@ fn REQ265_AC7_AC9_readme_ligne_de_table_et_puce_secrets() {
     let row = "| `enrich_redact` | `true` masque les secrets avant l'envoi au LLM ; configuration personnelle seulement | `true` |\n| `enrich_code` |";
     assert!(readme.contains(row));
     assert_eq!(readme.matches("| `enrich_redact` |").count(), 1);
-    let bullet = "- **Secrets** : dans les fichiers YAML, JSON, XML, SQL et `package.json`, la valeur des clés sensibles (`password`, `secret`, `token`, `api_key`…) et le contenu des blocs PEM sont remplacés par `***` avant l'envoi au LLM ; la clé reste lisible. Un secret sous un autre nom, dans un commentaire ou dans un autre type de fichier part tel quel. `enrich_redact = false` coupe ce masquage ; changer cette clé réenrichit une fois ces fichiers.\n";
+    let bullet = "- **Secrets** : dans les fichiers YAML, JSON, XML, SQL, `package.json`, `pom.xml` et `ivy.xml`, la valeur des clés sensibles (`password`, `secret`, `token`, `api_key`…) et le contenu des blocs PEM sont remplacés par `***` avant l'envoi au LLM ; la clé reste lisible. Un secret sous un autre nom, dans un commentaire, dans un script Gradle ou dans un autre type de fichier part tel quel. `enrich_redact = false` coupe ce masquage ; changer cette clé réenrichit une fois ces fichiers.\n";
     let at = readme.find(bullet).expect("puce Secrets absente");
     let before = &readme[..at];
     let last_line = before.trim_end_matches('\n').rsplit('\n').next().unwrap();

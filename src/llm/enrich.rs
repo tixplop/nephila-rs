@@ -31,8 +31,9 @@ pub const CODE_PROMPT_VERSION: u32 = 11;
 /// résumés, REQ-167 ; extraits, REQ-169 ; genres et types de fichiers, REQ-171 ; langue,
 /// REQ-172 ; concepts, REQ-175 ; notes de correction des nouveaux essais, REQ-177 ; liste
 /// numérotée et réponses à numéros, REQ-236 ; les valeurs 2 à 8 n'ont pas été livrées) ; 10 depuis
-/// la 0.28.0 (valeurs sensibles de `package.json` masquées avant l'envoi, REQ-265) ; 11 depuis la 0.28.0 (gabarit réordonné, REQ-267) ; 12 (contenu délimité, REQ-270).
-pub const BUILD_PROMPT_VERSION: u32 = 12;
+/// la 0.28.0 (valeurs sensibles de `package.json` masquées avant l'envoi, REQ-265) ; 11 depuis la 0.28.0 (gabarit réordonné, REQ-267) ; 12 (contenu délimité, REQ-270) ;
+/// 13 (valeurs sensibles de pom.xml et ivy.xml masquées, REQ-265).
+pub const BUILD_PROMPT_VERSION: u32 = 13;
 
 /// Version du prompt d'enrichissement de la famille `données` (DEC-062, DEC-157). Règle d'incrément
 /// (REQ-193) : changer un texte commun (consignes système communes, gabarits de requête, schémas
@@ -1591,7 +1592,7 @@ pub(crate) mod tests {
 
     #[test]
     fn req193_ac2_build_prompt_texts_are_frozen_next_to_its_version() {
-        assert_eq!(BUILD_PROMPT_VERSION, 12);
+        assert_eq!(BUILD_PROMPT_VERSION, 13);
         assert_eq!(
             family_fingerprint(PromptFamily::Build),
             "1e372911fbfd708483f4141c198d464452343063ccf69cdbf13a3636d419334b",
@@ -1681,7 +1682,7 @@ pub(crate) mod tests {
             assert!(expected.iter().any(|(e, _)| *e == t), "{t:?}");
             let want = match t {
                 Sql | Xml | Json | Yaml => 13,
-                Maven | Ivy | Gradle | Npm => 12,
+                Maven | Ivy | Gradle | Npm => 13,
                 _ => 11,
             };
             assert_eq!(PromptVersions::CURRENT.of(t), want, "{t:?}");
@@ -1709,7 +1710,7 @@ pub(crate) mod tests {
                 DATA_PROMPT_VERSION,
                 MARKDOWN_PROMPT_VERSION
             ],
-            [11, 12, 13, 11]
+            [11, 13, 13, 11]
         );
     }
 
@@ -1723,14 +1724,14 @@ pub(crate) mod tests {
         let mut targeted = 0;
         for t in FileType::ALL {
             let base = PromptVersions::CURRENT.of(t);
-            if matches!(t, Yaml | Json | Xml | Sql | Npm) {
+            if matches!(t, Yaml | Json | Xml | Sql | Npm | Maven | Ivy) {
                 targeted += 1;
                 assert_eq!(off.of(t), base + 1000, "{t:?}");
             } else {
                 assert_eq!(off.of(t), base, "{t:?}");
             }
         }
-        assert_eq!(targeted, 5);
+        assert_eq!(targeted, 7);
         assert_eq!(FileType::ALL.len(), 15);
         assert_eq!(
             [
@@ -1739,7 +1740,7 @@ pub(crate) mod tests {
                 DATA_PROMPT_VERSION,
                 MARKDOWN_PROMPT_VERSION
             ],
-            [11, 12, 13, 11]
+            [11, 13, 13, 11]
         );
     }
 
@@ -1956,7 +1957,7 @@ pub(crate) mod tests {
                 DATA_PROMPT_VERSION,
                 MARKDOWN_PROMPT_VERSION
             ),
-            (11, 12, 13, 11)
+            (11, 13, 13, 11)
         );
     }
 
@@ -2063,7 +2064,7 @@ pub(crate) mod tests {
                 DATA_PROMPT_VERSION,
                 MARKDOWN_PROMPT_VERSION
             ),
-            (11, 12, 13, 11)
+            (11, 13, 13, 11)
         );
         assert_ne!(fingerprint_of(&texts_v10()), fingerprint_of(&texts_v11()));
     }
@@ -2247,7 +2248,7 @@ pub(crate) mod tests {
                 DATA_PROMPT_VERSION,
                 MARKDOWN_PROMPT_VERSION
             ],
-            [11, 12, 13, 11]
+            [11, 13, 13, 11]
         );
         assert_eq!(crate::llm::ask::ASK_PROMPT_VERSION, 2);
     }

@@ -933,15 +933,15 @@ fn req270_ac8_previous_prompt_versions_are_reenriched_once() {
             DATA_PROMPT_VERSION,
             MARKDOWN_PROMPT_VERSION
         ],
-        [11, 12, 13, 11]
+        [11, 13, 13, 11]
     );
     let env = redact_env();
     env.ok(&["build"]);
     set_prompt_version(&env, "A.java", 10);
     set_prompt_version(&env, "a.md", 10);
     set_prompt_version(&env, "app.yml", 12);
-    set_prompt_version(&env, "package.json", 11);
-    set_prompt_version(&env, "pom.xml", 11);
+    set_prompt_version(&env, "package.json", 12);
+    set_prompt_version(&env, "pom.xml", 12);
     assert_eq!(to_enrich(&env), 5);
     env.ok(&["update"]);
     assert_eq!(env.logged().len(), 5);
@@ -1857,7 +1857,7 @@ fn set_redact(env: &Env, on: bool) {
 }
 
 fn targeted() -> BTreeSet<String> {
-    BTreeSet::from(["app.yml".to_string(), "package.json".to_string()])
+    BTreeSet::from(["app.yml", "package.json", "pom.xml"].map(String::from))
 }
 
 fn bascule(cmd: &str) {
@@ -1867,7 +1867,7 @@ fn bascule(cmd: &str) {
     set_redact(&env, false);
     env.ok(&[cmd]);
     assert_eq!(env.logged_paths(), targeted(), "{:?}", env.logged());
-    assert_eq!(env.logged().len(), 2);
+    assert_eq!(env.logged().len(), 3);
     assert_eq!(to_enrich(&env), 0);
     let again = env.ok(&["update"]);
     assert_eq!(text(&again.stdout), "graphe à jour\n");
@@ -1909,7 +1909,7 @@ fn req265_ac4_dry_run_estimates_targeted_files_and_records_nothing() {
         let out = text(&o.stdout);
         assert!(
             out.lines()
-                .any(|l| l.starts_with("estimation : 2 fichiers à enrichir")),
+                .any(|l| l.starts_with("estimation : 3 fichiers à enrichir")),
             "{cmd}: {out}"
         );
         assert!(env.logged().is_empty());
@@ -1918,7 +1918,7 @@ fn req265_ac4_dry_run_estimates_targeted_files_and_records_nothing() {
     set_redact(&env, true);
     let o = env.ok(&["update", "--dry-run"]);
     assert!(
-        !text(&o.stdout).contains("estimation : 2 fichiers"),
+        !text(&o.stdout).contains("estimation : 3 fichiers"),
         "{}",
         text(&o.stdout)
     );
@@ -1930,15 +1930,15 @@ fn req265_ac5_versions_and_old_graph_reenriches_data_and_build_families_once() {
         BUILD_PROMPT_VERSION, CODE_PROMPT_VERSION, DATA_PROMPT_VERSION, MARKDOWN_PROMPT_VERSION,
     };
     assert_eq!(DATA_PROMPT_VERSION, 13);
-    assert_eq!(BUILD_PROMPT_VERSION, 12);
+    assert_eq!(BUILD_PROMPT_VERSION, 13);
     assert_eq!(CODE_PROMPT_VERSION, 11);
     assert_eq!(MARKDOWN_PROMPT_VERSION, 11);
     assert_eq!(SCHEMA_VERSION, 17);
     let env = redact_env();
     env.ok(&["build"]);
     set_prompt_version(&env, "app.yml", 11);
-    set_prompt_version(&env, "package.json", 10);
-    set_prompt_version(&env, "pom.xml", 10);
+    set_prompt_version(&env, "package.json", 12);
+    set_prompt_version(&env, "pom.xml", 12);
     assert_eq!(to_enrich(&env), 3);
     env.ok(&["update"]);
     assert_eq!(
@@ -2024,6 +2024,14 @@ fn secret_files() -> Vec<(&'static str, String)> {
         (
             "k.yml",
             format!("cert:\n-----BEGIN CERT-----\n{PEM_BODY}\n-----END CERT-----\n"),
+        ),
+        (
+            "pom.xml",
+            format!("<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>x</artifactId><version>1</version><properties><db.password>{SECRET}</db.password></properties></project>\n"),
+        ),
+        (
+            "ivy.xml",
+            format!("<ivy-module version=\"2.0\"><info organisation=\"o\" module=\"m\"/><configurations><credentials host=\"h\" username=\"u\" passwd=\"{SECRET}\"/></configurations><dependencies><dependency org=\"a\" name=\"b\" rev=\"1.0\"/></dependencies></ivy-module>\n"),
         ),
     ]
 }
@@ -2129,13 +2137,15 @@ fn section_of(contents: &[String], path: &str) -> Option<String> {
 }
 
 /// Clé qui doit rester visible dans le texte envoyé de chaque fichier.
-const KEYS: [(&str, &str); 6] = [
+const KEYS: [(&str, &str); 8] = [
     ("config/app.yml", "password"),
     ("db/a.sql", "api_key"),
     ("conf/b.xml", "password"),
     ("c.json", "token"),
     ("package.json", "secret"),
     ("k.yml", "BEGIN CERT"),
+    ("pom.xml", "db.password"),
+    ("ivy.xml", "passwd"),
 ];
 
 fn assert_masked(contents: &[String]) {
