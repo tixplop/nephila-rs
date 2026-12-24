@@ -16,6 +16,7 @@ use crate::diff;
 use crate::error::{self, Result};
 use crate::filter::ProjectFilters;
 use crate::store::Store;
+use crate::tracked;
 
 /// Ouvre le graphe pour une requête. Sans graphe : erreur invitant à lancer `nephila build`.
 /// `.nephila.toml` est toujours lu et validé. Le dépôt n'est parcouru qu'avec `check_stale`
@@ -39,6 +40,8 @@ pub fn open(repo: &Path, check_stale: bool) -> Result<Store> {
             error::warn(msg);
         }
     }
+    // Après les lignes de `--check-stale`, qui restent les premières (REQ-300).
+    tracked::warn_if_tracked(repo);
     Ok(store)
 }
 

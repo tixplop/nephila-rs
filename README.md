@@ -63,6 +63,8 @@ Nœuds les plus reliés
 
 Les modules sont désignés par leur nom qualifié (`com.acme:core`), celui qu'acceptent les requêtes.
 
+**Dépôt cloné** : un `.nephila/graph.db` livré par un dépôt cloné peut contenir des résumés mensongers. nephila avertit quand git suit ce fichier, mais ne vérifie pas les résumés. Lancez `git rm -r --cached .nephila` pour que git ne le suive plus ; si ce graphe n'est pas de vous, supprimez aussi `.nephila/` puis relancez `nephila build`.
+
 ## Installation
 
 ### Binaires précompilés

@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::out::Out;
 use crate::resolve;
 use crate::store::{temp_path, Store};
+use crate::tracked;
 
 /// Version du format d'export.
 pub const EXPORT_VERSION: u32 = 1;
@@ -264,6 +265,7 @@ pub(crate) fn run_wrapped(
     out: &mut Out,
 ) -> Result<()> {
     let store = Store::open_readonly(repo)?;
+    tracked::warn_if_tracked(repo);
     // La page est construite avant d'être écrite (V-013).
     let (page, ext) = match format {
         ExportFormat::Json => (None, "json"),

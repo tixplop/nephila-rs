@@ -20,6 +20,7 @@ use crate::resolve;
 use crate::scan;
 use crate::store::{db_path, Store};
 use crate::trace;
+use crate::tracked;
 
 /// Bilan d'un build.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -766,7 +767,12 @@ fn build_impl(
     budget: usize,
 ) -> Result<BuildReport> {
     check_repo(repo)?;
+    // Un graphe créé ici ne vient pas du dépôt : pas d'avertissement (REQ-300).
+    let existed = db_path(repo).is_file();
     let mut store = Store::open_or_create(repo)?;
+    if existed {
+        tracked::warn_if_tracked(repo);
+    }
     let known = if db_path(repo).is_file() {
         store.files()?
     } else {

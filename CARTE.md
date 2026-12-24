@@ -8,6 +8,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - src/cli.rs — arbre de commandes clap, options d'indexation et répartition — `Cli`, `IndexOpts`, `run`
 - src/error.rs — type d'erreur unique, codes de sortie — `Error`, `report_error`
 - src/out.rs — écrivain unique de stdout — `Out`
+- src/tracked.rs — avertissement quand git suit `.nephila/graph.db`, lu dans l'index git — `warn_if_tracked`
 - src/status.rs — commande `status` — `run`
 - src/export.rs — commande `export` (JSON du graphe) — `run`
 - src/summary.rs — résumé global calculé au build, lu par `summary` — `compute`, `run`
@@ -74,6 +75,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Mode lot du fournisseur : REQ-211 → src/index/batch.rs, src/llm/batch.rs
 - Estimation / dry-run : REQ-184 → src/index/estimate.rs, src/index/enrich.rs
 - Stockage SQLite, réglages d'ouverture (schéma du fichier non approuvé, déclencheurs coupés) : REQ-059, REQ-300 → src/store/mod.rs
+- Avertissement « graphe suivi par git » : REQ-300, REQ-017 → src/tracked.rs, src/query/mod.rs, tests/tracked_graph.rs, README.md
 - Index plein texte FTS5, schéma 16 : REQ-284 → src/store/mod.rs, src/query/search.rs, tests/schema_upgrade.rs
 - Dépendance rusqlite, audit des avis : REQ-296, REQ-297 → Cargo.toml, Cargo.lock, tests/toolchain.rs, .github/workflows/ci.yml
 - Chaîne d'outils Rust 1.100 : REQ-076, REQ-123 → Cargo.toml, rust-toolchain.toml, .github/workflows/ci.yml, .github/workflows/release.yml, README.md, tests/toolchain.rs, tests/examples.rs

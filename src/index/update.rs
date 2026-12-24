@@ -16,6 +16,7 @@ use crate::out::Out;
 use crate::scan::{self, ScannedFile};
 use crate::store::{db_path, Store};
 use crate::trace;
+use crate::tracked;
 
 /// Point d'entrée de `nephila update` : mêmes contrôles que `build` (dépôt, configuration, clé,
 /// verrou) ; sans graphe, bascule sur un build complet.
@@ -163,6 +164,7 @@ pub fn update_with_dry_run(
 ) -> Result<Updated> {
     build::check_repo(repo)?;
     let mut store = Store::open_existing(repo)?;
+    tracked::warn_if_tracked(repo);
     // Lu à l'ouverture, avant toute écriture de la commande (REQ-088, DEC-097).
     let to_resolve = store.needs_resolution()?;
     let mut d = diff::compute(repo, &store, matcher, opts.jobs, scan::RETAIN_BUDGET)?;

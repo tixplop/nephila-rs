@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use crate::error::{Error, Result};
 use crate::model::{Edge, EdgeKind, Node, NodeKind};
 use crate::store::{CommunityRow, Store};
+use crate::tracked;
 
 /// Nombre de nœuds de plus haut degré et de thèmes retenus.
 const TOP: usize = 10;
@@ -193,6 +194,7 @@ pub(crate) fn load(store: &Store) -> Result<Value> {
 /// Commande `nephila summary` : lecture seule, sans LLM ni configuration.
 pub fn run(repo: &Path, as_json: bool, out: &mut Out) -> Result<()> {
     let store = Store::open_readonly(repo)?;
+    tracked::warn_if_tracked(repo);
     let v = load(&store)?;
     if as_json {
         writeln!(out, "{v}")?;

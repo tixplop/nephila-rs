@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::filter::ProjectFilters;
 use crate::out::Out;
 use crate::store::Store;
+use crate::tracked;
 
 /// Première ligne de `status` quand le graphe est à résoudre (REQ-088, V-003).
 const TO_RESOLVE_LINE: &str = "graphe à résoudre : lancez nephila update";
@@ -16,6 +17,7 @@ const TO_RESOLVE_LINE: &str = "graphe à résoudre : lancez nephila update";
 pub fn run(repo: &Path, as_json: bool, out: &mut Out) -> Result<()> {
     let matcher = ProjectFilters::load_matcher(repo)?;
     let store = Store::open_readonly(repo)?;
+    tracked::warn_if_tracked(repo);
     let d = diff::compute(repo, &store, &matcher, crate::index::default_jobs(), 0)?;
     let to_resolve = store.needs_resolution()?;
     let up_to_date = d.is_up_to_date() && !to_resolve;

@@ -25,5 +25,6 @@ pub mod store;
 pub(crate) mod subsystems;
 pub mod summary;
 pub mod trace;
+pub(crate) mod tracked;
 pub mod view;
 pub(crate) mod workers;
