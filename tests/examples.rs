@@ -3692,3 +3692,32 @@ fn REQ295_AC5_readme_cache_export_import() {
         "place du paragraphe"
     );
 }
+
+#[test]
+fn REQ298_AC2_readme_binaires_linux_seulement() {
+    let sec = readme_section(&repo_file("README.md"), "### Binaires précompilés");
+    for absent in ["apple-darwin", "Apple Silicon", "shasum"] {
+        assert!(!sec.contains(absent), "présent : {absent}");
+    }
+    for needle in [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "Sous macOS, installer depuis les sources (non testé en CI).",
+    ] {
+        assert!(sec.contains(needle), "absent : {needle}");
+    }
+}
+
+#[test]
+fn REQ298_AC4_readme_ci_linux_seulement() {
+    let sec = readme_section(&repo_file("README.md"), "## Développement");
+    assert!(sec.contains("les tests sur Linux, les tests de la vue"));
+    assert!(!sec.contains("Linux et macOS"));
+}
+
+#[test]
+fn REQ137_AC4_readme_noms_non_utf8_sous_macos() {
+    let sec = readme_section(&repo_file("README.md"), "## Développement");
+    let want = "Sous macOS, les tests des noms de fichiers non UTF-8 ne vérifient rien (APFS les refuse) : les lancer sous Linux.";
+    assert!(sec.lines().any(|l| l == want), "ligne absente : {want}");
+}

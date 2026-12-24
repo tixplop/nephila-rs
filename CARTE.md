@@ -76,6 +76,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Dépendance rusqlite, audit des avis : REQ-296, REQ-297 → Cargo.toml, Cargo.lock, tests/toolchain.rs, .github/workflows/ci.yml
 - Chaîne d'outils Rust 1.99 : REQ-076, REQ-123 → Cargo.toml, rust-toolchain.toml, .github/workflows/ci.yml, .github/workflows/release.yml, tests/toolchain.rs
 - CI, job `deny` : REQ-117 → .github/workflows/ci.yml, tests/workflows.rs
+- CI et publication sur Linux seulement, macOS depuis les sources : REQ-298, REQ-137 → .github/workflows/release.yml, .github/workflows/ci.yml, README.md, tests/workflows.rs, tests/examples.rs
 - Analyse des langages : REQ-006, REQ-034 → src/parse/
 - Statut, mise à jour incrémentale : REQ-011, REQ-012 → src/status.rs, src/diff.rs, src/index/update.rs
 - Recherche, voisins, chemin, communautés : REQ-013, REQ-014, REQ-015, REQ-148 → src/query/

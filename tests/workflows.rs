@@ -436,3 +436,39 @@ fn REQ116_AC1_dependabot_actions_et_cargo_chaque_semaine() {
         assert_eq!(keys(&u["schedule"]), set(&["interval"]));
     }
 }
+
+#[test]
+fn REQ298_AC1_release_deux_cibles_linux() {
+    let d = doc("release.yml");
+    let include: Vec<(String, String)> = d["jobs"]["build"]["strategy"]["matrix"]["include"]
+        .as_vec()
+        .expect("matrix.include")
+        .iter()
+        .map(|e| {
+            assert_eq!(keys(e), set(&["target", "os"]));
+            (scalar(&e["target"]), scalar(&e["os"]))
+        })
+        .collect();
+    let want = [
+        ("x86_64-unknown-linux-musl", "ubuntu-latest"),
+        ("aarch64-unknown-linux-musl", "ubuntu-24.04-arm"),
+    ]
+    .map(|(t, o)| (t.to_string(), o.to_string()));
+    assert_eq!(include, want);
+}
+
+/// AC-298-5 (non-régression) : les tests existants de ce fichier restent verts sans modification.
+#[test]
+fn REQ298_AC3_AC5_aucun_job_macos() {
+    for file in FILES {
+        let text = read(file).to_lowercase();
+        for needle in ["macos", "apple-darwin"] {
+            assert!(!text.contains(needle), "{file} contient {needle}");
+        }
+    }
+    let d = doc("ci.yml");
+    let job = &d["jobs"]["test"];
+    assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"));
+    assert_eq!(job["name"].as_str(), Some("tests (ubuntu-latest)"));
+    assert!(job["strategy"].is_badvalue(), "jobs.test.strategy présent");
+}

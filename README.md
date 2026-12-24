@@ -67,14 +67,14 @@ Les modules sont désignés par leur nom qualifié (`com.acme:core`), celui qu'a
 
 ### Binaires précompilés
 
-Chaque version publiée sur la page [Releases](https://github.com/tixplop/nephila-rs/releases) fournit une archive par plateforme : Linux (x86_64, aarch64 ; binaire statique musl) et macOS (Intel, Apple Silicon). Windows n'est pas pris en charge. Chaque archive contient le binaire, le README et deux exemples de configuration : `config.example.toml` (copie de `examples/config.toml`) et `nephila.example.toml` (copie de `examples/nephila.toml`).
+Chaque version publiée sur la page [Releases](https://github.com/tixplop/nephila-rs/releases) fournit une archive par plateforme : Linux (x86_64, aarch64 ; binaire statique musl). Sous macOS, installer depuis les sources (non testé en CI). Windows n'est pas pris en charge. Chaque archive contient le binaire, le README et deux exemples de configuration : `config.example.toml` (copie de `examples/config.toml`) et `nephila.example.toml` (copie de `examples/nephila.toml`).
 
 ```sh
 V=v0.28.2                                      # version voulue
-T=x86_64-unknown-linux-musl                    # ou aarch64-unknown-linux-musl, x86_64-apple-darwin, aarch64-apple-darwin
+T=x86_64-unknown-linux-musl                    # ou aarch64-unknown-linux-musl
 curl -LO https://github.com/tixplop/nephila-rs/releases/download/$V/nephila-$V-$T.tar.gz
 curl -LO https://github.com/tixplop/nephila-rs/releases/download/$V/SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS       # macOS : shasum -a 256 --ignore-missing -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 tar xzf nephila-$V-$T.tar.gz
 install nephila-$V-$T/nephila ~/.local/bin/
 ```
@@ -624,7 +624,7 @@ Un graphe 0.18 à 0.24 est migré sur place par le premier `nephila update` ou `
 
 ## Développement
 
-La CI (`.github/workflows/ci.yml`) lance le lint, les tests sur Linux et macOS, les tests de la vue et `cargo deny check advisories` à chaque push sur `master` et pull request ; chaque lundi, elle passe aussi l'audit, les performances et clippy beta.
+La CI (`.github/workflows/ci.yml`) lance le lint, les tests sur Linux, les tests de la vue et `cargo deny check advisories` à chaque push sur `master` et pull request ; chaque lundi, elle passe aussi l'audit, les performances et clippy beta.
 
 Les actions sont épinglées par SHA et Dependabot (`.github/dependabot.yml`) propose les mises à jour. La chaîne d'outils est épinglée par `rust-toolchain.toml` à Rust 1.99.0 ; une montée change ensemble `channel`, `rust-version` et les `toolchain:` des workflows.
 
@@ -645,7 +645,7 @@ cargo nextest run --release --cargo-quiet --color never --test-threads 1 --run-i
 node --test --test-timeout=10000 --test-concurrency=2 --test-reporter=dot 'tests/view/*.test.js'   # logique de la vue HTML
 ```
 
-Sous macOS, les tests des noms de fichiers non UTF-8 ne vérifient rien (APFS les refuse) : seule la CI Linux les exécute.
+Sous macOS, les tests des noms de fichiers non UTF-8 ne vérifient rien (APFS les refuse) : les lancer sous Linux.
 
 `NEPHILA_RETRY_BASE_MS` (entier ≥ 0, en millisecondes) remplace la base de 1 s de l'attente entre deux envois HTTP, pour des tests rapides ; `retry-after` reste respecté.
 
