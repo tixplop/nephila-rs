@@ -73,7 +73,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - Enrichissement en lots parallèles, lots bornés en caractères : REQ-027, REQ-287 → src/index/enrich.rs, src/llm/enrich.rs, src/config.rs, tests/batch.rs
 - Mode lot du fournisseur : REQ-211 → src/index/batch.rs, src/llm/batch.rs
 - Estimation / dry-run : REQ-184 → src/index/estimate.rs, src/index/enrich.rs
-- Stockage SQLite, réglages d'ouverture : REQ-059 → src/store/mod.rs
+- Stockage SQLite, réglages d'ouverture (schéma du fichier non approuvé, déclencheurs coupés) : REQ-059, REQ-300 → src/store/mod.rs
 - Index plein texte FTS5, schéma 16 : REQ-284 → src/store/mod.rs, src/query/search.rs, tests/schema_upgrade.rs
 - Dépendance rusqlite, audit des avis : REQ-296, REQ-297 → Cargo.toml, Cargo.lock, tests/toolchain.rs, .github/workflows/ci.yml
 - Chaîne d'outils Rust 1.100 : REQ-076, REQ-123 → Cargo.toml, rust-toolchain.toml, .github/workflows/ci.yml, .github/workflows/release.yml, README.md, tests/toolchain.rs, tests/examples.rs

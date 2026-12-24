@@ -1764,15 +1764,24 @@ mod tests {
         let repo = tmp.path().join("repo");
         copy_dir(&fixture("maven3/repo"), &repo);
         build_with_mock(&repo, None);
-        let trigger = "CREATE TRIGGER boom BEFORE INSERT ON edges \
-            BEGIN SELECT RAISE(ABORT, 'panne simulée'); END;";
-        exec(&repo, trigger);
-        // SQLite rend `panne simulée` seul pour un RAISE(ABORT) : le texte exact en découle.
+        // Une contrainte en erreur sur `edges`, dans le schéma du fichier (déclencheurs coupés,
+        // DEC-233) : SQLite rend `integer overflow`.
+        let check = ", CHECK (abs(-9223372036854775807 - 1))";
+        let key = "PRIMARY KEY (source, target, kind)";
+        let edit_edges = |from: &str, to: &str| {
+            let sql = format!(
+                "PRAGMA writable_schema = ON; UPDATE sqlite_schema \
+                 SET sql = replace(sql, '{from}', '{to}') WHERE name = 'edges';"
+            );
+            exec(&repo, &sql);
+        };
+        let broken = format!("{key}{check}");
+        edit_edges(key, &broken);
         let expect = |err: Error| {
             let text = err.to_string();
             assert!(
                 text.starts_with("résolution : base du graphe : ")
-                    && text.contains("panne simulée")
+                    && text.contains("integer overflow")
                     && text.ends_with(" ; lancez nephila build pour reconstruire le graphe")
                     && !text.contains('\n'),
                 "{text}"
@@ -1792,11 +1801,11 @@ mod tests {
         assert_eq!((d.full_passes(), d.incremental_passes()), (1, 0));
         drop(store);
         // Passe incrémentale : graphe résolu, un fichier modifié, `update`.
-        exec(&repo, "DROP TRIGGER boom");
+        edit_edges(&broken, key);
         let mut store = Store::open_or_create(&repo).unwrap();
         resolve_pass(&mut store).unwrap();
         drop(store);
-        exec(&repo, trigger);
+        edit_edges(key, &broken);
         let java = repo.join("core/src/main/java/com/acme/core/OrderService.java");
         let mut text = std::fs::read_to_string(&java).unwrap();
         text.push_str("\nclass Added { void run() { new OrderService(); } }\n");

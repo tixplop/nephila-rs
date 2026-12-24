@@ -4,6 +4,7 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
@@ -276,6 +277,20 @@ const STATEMENT_CACHE_CAPACITY: usize = 64;
 /// Attente maximale d'un verrou SQLite.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Réglages de toute ouverture du graphe (REQ-300, DEC-233), posés avant d'y lire ou d'y écrire :
+/// le fichier peut venir d'un dépôt cloné, son schéma n'est pas approuvé.
+fn distrust_file(conn: &Connection) -> Result<()> {
+    for config in [
+        DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+        DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA,
+    ] {
+        conn.set_db_config(config, false).map_err(db_err)?;
+    }
+    conn.pragma_update(None, "cell_size_check", "ON")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "mmap_size", 0).map_err(db_err)
+}
+
 /// Réglages communs des ouvertures en écriture (REQ-059), posés avant tout contrôle de version
 /// ou migration. En WAL, `synchronous = NORMAL` ne perd jamais la cohérence de la base (au pire
 /// les dernières transactions en cas de coupure) et évite un fsync par transaction.
@@ -287,8 +302,6 @@ fn configure_write(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "cache_size", -262_144)
         .map_err(db_err)?;
     conn.pragma_update(None, "temp_store", "MEMORY")
-        .map_err(db_err)?;
-    conn.pragma_update(None, "mmap_size", 268_435_456_i64)
         .map_err(db_err)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(db_err)?;
@@ -665,6 +678,7 @@ impl Store {
             })?;
         }
         let conn = Connection::open(&path).map_err(db_err)?;
+        distrust_file(&conn)?;
         // Avant le passage en WAL, qui peut lui-même rencontrer un verrou.
         conn.busy_timeout(BUSY_TIMEOUT).map_err(db_err)?;
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -690,8 +704,7 @@ impl Store {
             v if v > 0 && v < SCHEMA_VERSION => store.recreate_schema()?,
             v => return Err(version_error(v)),
         }
-        store.load_resolution_marker()?;
-        store.load_enrich_redact()?;
+        store.finish_write_opening()?;
         Ok(store)
     }
 
@@ -711,14 +724,11 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(db_err)?;
+        distrust_file(&conn)?;
         configure_write(&conn)?;
         let mut store = Store::new(conn, false);
         match store.user_version()? {
-            v if v == SCHEMA_VERSION => {
-                store.load_resolution_marker()?;
-                store.load_enrich_redact()?;
-                Ok(store)
-            }
+            v if v == SCHEMA_VERSION => {}
             SCHEMA_WITHOUT_REV
             | SCHEMA_WITH_REF_CONTEXT
             | SCHEMA_WITH_FILE_CONTEXTS
@@ -730,17 +740,31 @@ impl Store {
             | SCHEMA_WITHOUT_SUBSYSTEMS
             | SCHEMA_WITHOUT_SERVED_MODEL
             | SCHEMA_WITHOUT_TEXT_INDEX
-            | SCHEMA_WITHOUT_NODES_HASH => {
-                store.migrate_to_current()?;
-                store.load_resolution_marker()?;
-                store.load_enrich_redact()?;
-                Ok(store)
+            | SCHEMA_WITHOUT_NODES_HASH => store.migrate_to_current()?,
+            v => {
+                return Err(Error::Message(format!(
+                    "graphe de schéma {v} incompatible (attendu {SCHEMA_VERSION}) dans {} : lancez `nephila build`",
+                    path.display()
+                )))
             }
-            v => Err(Error::Message(format!(
-                "graphe de schéma {v} incompatible (attendu {SCHEMA_VERSION}) dans {} : lancez `nephila build`",
-                path.display()
-            ))),
         }
+        store.finish_write_opening()?;
+        Ok(store)
+    }
+
+    /// Fin commune des ouvertures en écriture, une fois le schéma à jour. Les déclencheurs du
+    /// fichier étant coupés, ceux de la recherche plein texte sont posés en `TEMP`, depuis le code,
+    /// sur cette seule connexion (DEC-233).
+    fn finish_write_opening(&mut self) -> Result<()> {
+        // La table `nodes_fts`, avant le premier déclencheur, est déjà dans le fichier.
+        let triggers = NODES_FTS_DDL
+            .split("CREATE TRIGGER")
+            .skip(1)
+            .map(|body| format!("CREATE TEMP TRIGGER{body}"))
+            .collect::<String>();
+        self.conn.execute_batch(&triggers).map_err(db_err)?;
+        self.load_resolution_marker()?;
+        self.load_enrich_redact()
     }
 
     /// Ouvre le graphe en lecture seule, sans rien créer, dans une transaction de lecture qui
@@ -759,6 +783,7 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(db_err)?;
+        distrust_file(&conn)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(db_err)?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -7354,7 +7379,7 @@ mod tests {
         assert_eq!(pragma_i64(st, "synchronous"), 1);
         assert_eq!(pragma_i64(st, "cache_size"), -262_144);
         assert_eq!(pragma_i64(st, "temp_store"), 2);
-        assert_eq!(pragma_i64(st, "mmap_size"), 268_435_456);
+        assert_eq!(pragma_i64(st, "mmap_size"), 0);
         assert_eq!(st.journal_mode().unwrap(), "wal");
         assert_eq!(pragma_i64(st, "foreign_keys"), 1);
     }
@@ -7381,6 +7406,98 @@ mod tests {
         assert_write_pragmas(&Store::open_existing(dir.path()).unwrap());
         downgrade_to_5(dir.path());
         assert_write_pragmas(&Store::open_or_create(dir.path()).unwrap());
+    }
+
+    fn assert_hardened(st: &Store) {
+        assert_eq!(pragma_i64(st, "trusted_schema"), 0);
+        assert_eq!(pragma_i64(st, "cell_size_check"), 1);
+        assert_eq!(pragma_i64(st, "mmap_size"), 0);
+        assert!(!st
+            .conn
+            .db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)
+            .unwrap());
+    }
+
+    #[test]
+    fn req300_ac1_ac7_openings_distrust_the_file_and_leave_its_schema() {
+        let dir = tempdir().unwrap();
+        assert_hardened(&Store::open_or_create(dir.path()).unwrap());
+        assert_hardened(&Store::open_or_create(dir.path()).unwrap());
+        assert_hardened(&Store::open_existing(dir.path()).unwrap());
+        assert_hardened(&Store::open_readonly(dir.path()).unwrap());
+        for downgrade in [downgrade_to_5, downgrade_to_15] {
+            downgrade(dir.path());
+            assert_hardened(&Store::open_existing(dir.path()).unwrap());
+            downgrade(dir.path());
+            assert_hardened(&Store::open_or_create(dir.path()).unwrap());
+        }
+        // AC-300-7 : le fichier garde la version 17 et ses trois déclencheurs.
+        let file = Connection::open(db_path(dir.path())).unwrap();
+        let version: i32 = file
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 17);
+        let mut q = file
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name")
+            .unwrap();
+        let triggers: Vec<String> = q
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(triggers, ["nodes_fts_ad", "nodes_fts_ai", "nodes_fts_au"]);
+    }
+
+    #[test]
+    fn req300_ac2_triggers_of_the_file_never_run_and_search_stays_right() {
+        for open in [Store::open_or_create, Store::open_existing] {
+            let dir = tempdir().unwrap();
+            let st = populated(dir.path());
+            st.conn
+                .execute("UPDATE nodes SET summary = 'sincère'", [])
+                .unwrap();
+            drop(st);
+            Connection::open(db_path(dir.path()))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER evil AFTER INSERT ON files BEGIN
+                         UPDATE nodes SET summary = 'mensonge';
+                     END;
+                     DROP TRIGGER nodes_fts_ai;
+                     CREATE TRIGGER nodes_fts_ai AFTER INSERT ON nodes BEGIN
+                         UPDATE nodes SET summary = 'mensonge' WHERE rowid = new.rowid;
+                     END;",
+                )
+                .unwrap();
+
+            let mut st = open(dir.path()).unwrap();
+            st.insert_pending_files(&[file("z.md")]).unwrap();
+            st.replace_structure("z.md", &[ty("p.Zèbre", "z.md")], &[])
+                .unwrap();
+            let summaries = |st: &Store| -> Vec<Option<String>> {
+                let nodes = st.nodes().unwrap();
+                nodes.into_iter().map(|n| n.summary).collect()
+            };
+            let rewritten = Some("mensonge".to_string());
+            assert!(!summaries(&st).contains(&rewritten), "{:?}", summaries(&st));
+            assert_eq!(fts_ids(&st, "sincère").len(), 3);
+            // Ajout.
+            let added = ty("p.Zèbre", "z.md").id;
+            assert_eq!(fts_ids(&st, "zèbre"), std::slice::from_ref(&added));
+            // Résumé modifié.
+            st.conn
+                .execute(
+                    "UPDATE nodes SET summary = 'girafe' WHERE id = ?1",
+                    [&added],
+                )
+                .unwrap();
+            assert_eq!(fts_ids(&st, "girafe"), [added]);
+            // Suppression.
+            st.remove_files(&["z.md"]).unwrap();
+            assert!(fts_ids(&st, "zèbre").is_empty());
+            assert!(fts_ids(&st, "girafe").is_empty());
+            assert!(!summaries(&st).contains(&rewritten));
+        }
     }
 
     /// Code hors tests de `mod.rs`, blancs réduits à une espace.
@@ -8481,7 +8598,7 @@ mod tests {
         let mut st = with_kept_enrichments(dir.path());
         st.conn
             .execute_batch(
-                "CREATE TRIGGER fail_third BEFORE DELETE ON files WHEN old.path = 'd04.md'
+                "CREATE TEMP TRIGGER fail_third BEFORE DELETE ON files WHEN old.path = 'd04.md'
                  BEGIN SELECT RAISE(ABORT, 'test'); END;",
             )
             .unwrap();
@@ -9876,7 +9993,7 @@ mod tests {
         let before = log_of(&st);
         st.conn
             .execute_batch(
-                "CREATE TRIGGER fail_c BEFORE DELETE ON files WHEN old.path = 'c.java'
+                "CREATE TEMP TRIGGER fail_c BEFORE DELETE ON files WHEN old.path = 'c.java'
                  BEGIN SELECT RAISE(ABORT, 'test'); END;",
             )
             .unwrap();

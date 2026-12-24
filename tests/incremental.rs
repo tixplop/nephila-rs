@@ -1398,8 +1398,15 @@ fn req087_ac1_vanishing_derived_dependency_is_dropped_without_error() {
 
 // --- REQ-088 : graphe à résoudre, `update` refait la passe, `status` le signale ---
 
-const TRIGGER: &str = "CREATE TRIGGER boom BEFORE INSERT ON edges \
-    BEGIN SELECT RAISE(ABORT, 'panne simulée'); END;";
+/// Panne de la base : une contrainte en erreur sur `edges`, posée dans le schéma du fichier (les
+/// déclencheurs du fichier sont coupés, DEC-233).
+const BREAK_EDGES: &str = "PRAGMA writable_schema = ON;
+    UPDATE sqlite_schema SET sql = replace(sql, 'PRIMARY KEY (source, target, kind)',
+        'PRIMARY KEY (source, target, kind), CHECK (abs(-9223372036854775807 - 1))')
+    WHERE name = 'edges';";
+const REPAIR_EDGES: &str = "PRAGMA writable_schema = ON;
+    UPDATE sqlite_schema SET sql = replace(sql, ', CHECK (abs(-9223372036854775807 - 1))', '')
+    WHERE name = 'edges';";
 
 fn resolution_marker(repo: &Path) -> String {
     db_of(repo)
@@ -1415,7 +1422,7 @@ fn req088_ac1_failed_pass_leaves_a_graph_to_resolve_that_update_redoes() {
     let repo = env.repo();
     ok(&env, &repo, "build", &["build", "--no-llm"]);
     assert_eq!(resolution_marker(&repo), "à jour");
-    db_of(&repo).execute_batch(TRIGGER).unwrap();
+    db_of(&repo).execute_batch(BREAK_EDGES).unwrap();
     let java = repo.join("core/src/main/java/com/acme/core/OrderService.java");
     let text = fs::read_to_string(&java).unwrap().replace(
         "repo.save(new Order());",
@@ -1432,7 +1439,7 @@ fn req088_ac1_failed_pass_leaves_a_graph_to_resolve_that_update_redoes() {
     assert_eq!(lines.len(), 1, "{err}");
     assert!(
         lines[0].starts_with("erreur: résolution : base du graphe : ")
-            && lines[0].contains("panne simulée")
+            && lines[0].contains("integer overflow")
             && lines[0].ends_with(" ; lancez nephila build pour reconstruire le graphe"),
         "{err}"
     );
@@ -1452,8 +1459,8 @@ fn req088_ac1_failed_pass_leaves_a_graph_to_resolve_that_update_redoes() {
     assert_eq!(v["a_jour"], false);
     assert_eq!(v["fichiers"].as_array().unwrap().len(), 0);
 
-    // Remède : déclencheur supprimé, `update` refait la passe.
-    db_of(&repo).execute_batch("DROP TRIGGER boom").unwrap();
+    // Remède : contrainte retirée, `update` refait la passe.
+    db_of(&repo).execute_batch(REPAIR_EDGES).unwrap();
     let b = ok(&env, &repo, "update", &["update", "--no-llm"]);
     assert!(b.starts_with("update terminé : 0 fichiers traités,"), "{b}");
     assert_eq!(resolution_marker(&repo), "à jour");
