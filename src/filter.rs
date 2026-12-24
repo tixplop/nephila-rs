@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, ProjectSettings, CONNECTION_KEYS, PROJECT_SETTINGS};
 use crate::error::{Error, Result};
+use crate::escape;
 
 /// Nom du fichier de projet, à la racine du dépôt.
 pub const PROJECT_FILE: &str = ".nephila.toml";
@@ -322,6 +323,7 @@ impl ProjectFile {
                     .chain(["ask"])
                     .collect::<Vec<_>>()
                     .join(", ");
+                let key = escape::data(key);
                 return Err(Error::Message(format!(
                     "{shown} : clé inconnue `{key}` (clés permises : {allowed})"
                 )));
@@ -347,6 +349,7 @@ impl ProjectFile {
                     filters.patterns.push(item.to_string());
                 } else {
                     let t = FileType::parse(item).ok_or_else(|| {
+                        let item = escape::data(item);
                         Error::Message(format!(
                             "{shown} : clé `exclude_types` : type inconnu `{item}` (types valides : {TYPE_LIST})"
                         ))

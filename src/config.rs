@@ -278,6 +278,7 @@ fn ask_from_value(value: &toml::Value, shown: &str) -> Result<AskOverrides> {
     // Toute clé hors de la section, clés de connexion comprises, donne la même erreur : la
     // valeur n'est jamais reprise.
     if let Some(unknown) = t.keys().find(|k| !ASK_SETTINGS.contains(&k.as_str())) {
+        let unknown = crate::escape::data(unknown);
         return Err(Error::Message(format!(
             "{shown} : clé inconnue `ask.{unknown}` (clés permises dans [ask] : {})",
             ASK_SETTINGS.join(", ")

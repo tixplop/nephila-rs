@@ -37,7 +37,8 @@ pub fn data(s: &str) -> Cow<'_, str> {
     escape_data(s, false)
 }
 
-/// Variante donnée pour la réponse d'`ask` : comme [`data`], mais `\n` est gardé.
+/// Variante donnée pour la réponse d'`ask` et les messages `erreur:` : comme [`data`], mais `\n`
+/// est gardé.
 pub fn ask_answer(s: &str) -> Cow<'_, str> {
     escape_data(s, true)
 }
@@ -118,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn req099_ac5_donnee_inchangee_sans_copie() {
+    fn req099_ac5_ac6_donnee_inchangee_sans_copie() {
         for s in ["é", "\u{FFFD}", "a\\b", "\u{202E}", "a\tb", "texte"] {
             let r = data(s);
             assert!(matches!(r, Cow::Borrowed(_)), "{s:?}");

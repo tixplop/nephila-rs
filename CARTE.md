@@ -68,6 +68,7 @@ Format : `chemin — rôle — points d'entrée (3 au plus)`. Crate `nephila-rs`
 - tests/fixtures/ — dépôts d'exemple
 
 ## Fonctionnalités
+- Caractères de contrôle échappés (sorties texte, avertissements, erreurs, traces) : REQ-099 → src/escape.rs, src/error.rs, src/trace.rs, tests/control_chars.rs
 - Enrichissement en lots parallèles, lots bornés en caractères : REQ-027, REQ-287 → src/index/enrich.rs, src/llm/enrich.rs, src/config.rs, tests/batch.rs
 - Mode lot du fournisseur : REQ-211 → src/index/batch.rs, src/llm/batch.rs
 - Estimation / dry-run : REQ-184 → src/index/estimate.rs, src/index/enrich.rs

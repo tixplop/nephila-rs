@@ -49,8 +49,10 @@ pub fn mute(muted: bool) {
     MUTED.with(|m| m.set(muted));
 }
 
-/// Ligne complète (sans fin de ligne) pour un temps écoulé donné.
+/// Ligne complète (sans fin de ligne) pour un temps écoulé donné. L'événement passe par
+/// `escape::data` : la trace tient sur une ligne (REQ-099).
 pub fn format_line(elapsed: Duration, event: &str) -> String {
+    let event = crate::escape::data(event);
     format!(
         "trace: [{}.{:03}s] {event}",
         elapsed.as_secs(),
@@ -220,6 +222,14 @@ mod tests {
         assert_eq!(
             format_line(Duration::from_millis(5), "e"),
             "trace: [0.005s] e"
+        );
+    }
+
+    #[test]
+    fn req099_ac11_format_line_echappe() {
+        assert_eq!(
+            format_line(Duration::from_millis(1234), "x\u{1b}[2J\ny\tz"),
+            "trace: [1.234s] x\\u{001B}[2J\\u{000A}y\tz"
         );
     }
 

@@ -144,9 +144,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Écrit `erreur: <message>` sur stderr.
+/// Écrit `erreur: <message>` sur stderr ; les `\n` du message sont gardés (REQ-099).
 pub fn report_error(e: &Error) {
-    eprintln!("erreur: {e}");
+    eprintln!("erreur: {}", crate::escape::ask_answer(&e.to_string()));
 }
 
 /// Écrit `avertissement: <message>` sur stderr.

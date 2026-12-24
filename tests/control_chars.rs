@@ -245,7 +245,7 @@ fn req099_ac4_avertissement_echappe_le_nom_du_fichier() {
 }
 
 #[test]
-fn req099_ac4_candidats_ambigus_echappes_une_ligne_chacun() {
+fn req099_ac4_ac12_candidats_ambigus_echappes_une_ligne_chacun() {
     let env = Env::new();
     env.file(
         "data.json",
@@ -262,6 +262,8 @@ fn req099_ac4_candidats_ambigus_echappes_une_ligne_chacun() {
     for c in cands {
         assert!(c.contains("\\u{001B}"), "{err}");
     }
+    let errors = err.lines().filter(|l| l.starts_with("erreur: ")).count();
+    assert_eq!(errors, 1, "{err}");
 }
 
 #[test]
@@ -300,6 +302,91 @@ fn req099_ac8_avertissement_sur_une_ligne() {
     for l in err.lines() {
         assert!(
             l.starts_with("avertissement: ") || l.starts_with("erreur: "),
+            "{l:?}"
+        );
+    }
+}
+
+/// `build --no-llm` refusé par le `.nephila.toml` donné : stderr sans octet ESC ni BEL.
+fn refused(toml: &str) -> String {
+    let env = Env::new();
+    env.file(".nephila.toml", toml);
+    let o = env.run(&["build", "--no-llm"]);
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    for b in [0x1bu8, 0x07] {
+        assert!(!has_byte(&o.stderr, b), "octet {b:#x} : {:?}", o.stderr);
+    }
+    err
+}
+
+#[test]
+fn req099_ac9_cle_et_type_inconnus_echappes() {
+    for (toml, shown) in [
+        (
+            r#""evil\u001b]0;t\u0007\nerreur: faux" = 1"#,
+            r"clé inconnue `evil\u{001B}]0;t\u{0007}\u{000A}erreur: faux`",
+        ),
+        (
+            r#"exclude_types = ["evil\u001b[2J\nx"]"#,
+            r"type inconnu `evil\u{001B}[2J\u{000A}x`",
+        ),
+    ] {
+        let err = refused(toml);
+        assert!(err.contains(shown), "{err}");
+        let errors = err.lines().filter(|l| l.starts_with("erreur: ")).count();
+        assert_eq!(errors, 1, "{err}");
+    }
+}
+
+/// `build --verbose` réussi avec le LLM simulé et le `.nephila.toml` donné : stderr brut.
+fn verbose_build(toml: &str) -> Vec<u8> {
+    let env = Env::new();
+    env.file(".nephila.toml", toml);
+    let o = env.run(&["build", "--verbose"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    o.stderr
+}
+
+#[test]
+fn req099_ac10_trace_sans_octet_de_controle() {
+    let stderr = verbose_build(r#"model = "m\u001b[2J\u0007""#);
+    for b in [0x1bu8, 0x07] {
+        assert!(!has_byte(&stderr, b), "octet {b:#x} : {stderr:?}");
+    }
+    let err = text(&stderr);
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("trace: ") && l.contains(r"m\u{001B}[2J\u{0007}")),
+        "{err}"
+    );
+}
+
+#[test]
+fn req099_ac13_cle_inconnue_de_ask_sur_une_ligne() {
+    let err = refused("[ask]\n\"evil\\u001b[2J\\nerreur: faux\" = 1\n");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.starts_with("erreur: "), "{err}");
+    assert!(
+        err.contains(
+            r"clé inconnue `ask.evil\u{001B}[2J\u{000A}erreur: faux` (clés permises dans [ask] : "
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn req099_ac14_une_trace_par_ligne() {
+    let err = text(&verbose_build(r#"model = "m\nerreur: faux""#));
+    assert!(
+        err.lines().any(|l| l.starts_with("trace: ")
+            && l.contains("] config: ")
+            && l.contains(r"model=m\u{000A}erreur: faux")),
+        "{err}"
+    );
+    for l in err.lines() {
+        assert!(
+            l.starts_with("trace: ") || l.starts_with("avertissement: "),
             "{l:?}"
         );
     }
